@@ -267,7 +267,7 @@ func (x session) indexes(ctx context.Context, table string) ([]IndexInfo, error)
 		engineMySQL: `SELECT index_name, group_concat(column_name ORDER BY seq_in_index), non_unique = 0, index_name = 'PRIMARY'
 			FROM information_schema.statistics WHERE table_schema = database() AND table_name = ?
 			GROUP BY index_name, non_unique`,
-		engineDuckDB: `SELECT constraint_name, list_transform(constraint_column_names, c -> '"' || replace(c, '"', '""') || '"')::VARCHAR,
+		engineDuckDB: `SELECT constraint_name, list_transform(constraint_column_names, lambda c: '"' || replace(c, '"', '""') || '"')::VARCHAR,
 				true, constraint_type = 'PRIMARY KEY'
 			FROM duckdb_constraints() WHERE table_name = ? AND schema_name = current_schema() AND constraint_type IN ('PRIMARY KEY', 'UNIQUE')
 			UNION ALL

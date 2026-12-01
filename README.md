@@ -365,7 +365,7 @@ comparisons, subqueries, aggregates, expression updates), which return
 
 ## Analytical engines
 
-**DuckDB** (`github.com/marcboeker/go-duckdb/v2`, CGo) is an embedded OLAP
+**DuckDB** (`github.com/duckdb/duckdb-go/v2`, CGo) is an embedded OLAP
 engine: open a file and query it. CSV, Parquet and JSON are tables through
 table functions, so `orm.FromRaw` (a raw table source with bound
 arguments; `orm.From` always quotes its table name) is the flat-file reader.

@@ -19,7 +19,7 @@
         );
       };
 
-      vendorHash = "sha256-JGqM88pyCK9OIgTClHmGhcTPaze3+K6GsHBX8KUX34o=";
+      vendorHash = "sha256-OxwWSwYojjA2EAtb/v2Ur3ZOSxHGde2oFxfMUpUqdu0=";
 
       subPackages = ["cmd/ormgen"];
 
