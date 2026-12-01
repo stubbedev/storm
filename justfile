@@ -78,4 +78,4 @@ test-all: test test-postgres test-mysql test-mariadb test-stores
 
 # Recompute the vendorHash in nix/package.nix from go.mod and go.sum.
 vendor-hash:
-    nix run github:stubbedev/lys-ci/f5bf1ded8f2fbff93f695f91d9884dfccea0a62e#vendor-hash -- nix/package.nix .#default.goModules
+    nix run github:stubbedev/lys-ci/6a7bb0303ac32a84006505d6ebb0ba2b3ac927d2#vendor-hash -- nix/package.nix .#default.goModules
