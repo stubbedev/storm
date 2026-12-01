@@ -215,6 +215,13 @@ func (g grammar) clickhouseIndex(table string, cmd *command) (string, error) {
 	return "INDEX " + g.quote(cmd.index.IndexName) + " " + expr + " TYPE " + cmp.Or(cmd.index.Algo, "bloom_filter") + " GRANULARITY 1", nil
 }
 
+func (g grammar) clickhouseKey(columns []string) string {
+	if len(columns) == 1 {
+		return g.quote(columns[0])
+	}
+	return "(" + g.list(columns) + ")"
+}
+
 // clickhouseStorage renders the ENGINE clause and, for MergeTree engines,
 // the sorting key (defaulting to the primary key), partition key and TTL.
 func (g grammar) clickhouseStorage(bp *Blueprint, primary []string) (string, error) {
@@ -233,16 +240,16 @@ func (g grammar) clickhouseStorage(bp *Blueprint, primary []string) (string, err
 		case o.unsorted:
 			s += " ORDER BY tuple()"
 		case len(o.orderBy) > 0:
-			s += " ORDER BY (" + g.list(o.orderBy) + ")"
+			s += " ORDER BY " + g.clickhouseKey(o.orderBy)
 			if primary != nil && (len(primary) > len(o.orderBy) || !slices.Equal(primary, o.orderBy[:len(primary)])) {
 				return "", g.unsupported(bp.table, "use primary key ("+strings.Join(primary, ", ")+") with sorting key ("+strings.Join(o.orderBy, ", ")+")",
 					"a MergeTree primary key must be a prefix of the sorting key")
 			}
 			if primary != nil && len(primary) < len(o.orderBy) {
-				s += " PRIMARY KEY (" + g.list(primary) + ")"
+				s += " PRIMARY KEY " + g.clickhouseKey(primary)
 			}
 		case primary != nil:
-			s += " ORDER BY (" + g.list(primary) + ")"
+			s += " ORDER BY " + g.clickhouseKey(primary)
 		default:
 			return "", g.unsupported(bp.table, "create a "+engineName+" table without a sorting key",
 				"declare Primary(...) or OrderBy(...), or Unsorted() for ORDER BY tuple()")

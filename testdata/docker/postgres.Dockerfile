@@ -1,4 +1,4 @@
-FROM pgvector/pgvector:pg17
+FROM pgvector/pgvector:pg19
 RUN apt-get update \
- && apt-get install -y --no-install-recommends postgresql-17-postgis-3 \
+ && apt-get install -y --no-install-recommends postgresql-19-postgis-3 \
  && rm -rf /var/lib/apt/lists/*

@@ -15,7 +15,7 @@ services:
     build:
       context: testdata/docker
       dockerfile: postgres.Dockerfile
-    image: storm-postgres:pg17
+    image: storm-postgres:pg19
     environment:
       POSTGRES_USER: storm
       POSTGRES_PASSWORD: storm
@@ -23,7 +23,7 @@ services:
     ports: ["127.0.0.1:54329:5432"]
     volumes:
       - ./testdata/docker/postgres-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
-    tmpfs: [/var/lib/postgresql/data]
+    tmpfs: [/var/lib/postgresql]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U storm -d storm_audit"]
       interval: 2s
@@ -31,7 +31,7 @@ services:
       retries: 30
 
   mysql:
-    image: mysql:8.4
+    image: mysql:26.10
     environment:
       MYSQL_ROOT_PASSWORD: storm
       MYSQL_USER: storm
@@ -48,7 +48,7 @@ services:
       retries: 60
 
   mariadb:
-    image: mariadb:11.8
+    image: mariadb:13.1
     environment:
       MARIADB_ROOT_PASSWORD: storm
       MARIADB_USER: storm
@@ -65,7 +65,7 @@ services:
       retries: 60
 
   clickhouse:
-    image: clickhouse/clickhouse-server:25.9-alpine
+    image: clickhouse/clickhouse-server:26.11-alpine
     environment:
       CLICKHOUSE_PASSWORD: storm
     volumes:
@@ -95,7 +95,7 @@ services:
   mongo-atlas:
     # MongoDB with its search engine (mongot), for vector search: plain
     # mongod has none. Used by the MongoDB vector search tests only.
-    image: mongodb/mongodb-atlas-local:8.0
+    image: mongodb/mongodb-atlas-local:9.0
     ports: ["127.0.0.1:17018:27017"]
     healthcheck:
       test: ["CMD", "/usr/local/bin/runner", "healthcheck"]
@@ -105,6 +105,6 @@ services:
       retries: 60
 
   qdrant:
-    image: qdrant/qdrant:v1.15.1
+    image: qdrant/qdrant:v1.20.3
     ports: ["127.0.0.1:16333:6333"]
     tmpfs: [/qdrant/storage]

@@ -109,7 +109,7 @@ func TestClickHouseGrammar(t *testing.T) {
 		"`hits` UInt32, `level` Enum8('info' = 1, 'warn' = 2), `at` DateTime64(3) DEFAULT now64(3), `seen` DateTime DEFAULT now(), " +
 		"`double_hits` Int32 MATERIALIZED hits * 2, `next_hits` Int32 ALIAS hits + 1, `note` Nullable(String) COMMENT 'free text', " +
 		"INDEX `events_subject_type_subject_id_index` (`subject_type`, `subject_id`) TYPE bloom_filter GRANULARITY 1) " +
-		"ENGINE = MergeTree ORDER BY (`id`) PARTITION BY toYYYYMM(at) TTL toDateTime(at) + INTERVAL 1 YEAR " +
+		"ENGINE = MergeTree ORDER BY `id` PARTITION BY toYYYYMM(at) TTL toDateTime(at) + INTERVAL 1 YEAR " +
 		"SETTINGS index_granularity = 8192 COMMENT 'audit events'"})
 
 	stmts = mustCreate(t, clickhouseG, "hits", func(t *Blueprint) {
@@ -120,7 +120,7 @@ func TestClickHouseGrammar(t *testing.T) {
 		t.Index("day").Algorithm("minmax")
 	})
 	want(t, "primary key prefix of sorting key", stmts, []string{"CREATE TABLE `hits` (`site` Int64, `day` Date, " +
-		"INDEX `hits_day_index` `day` TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY (`site`, `day`) PRIMARY KEY (`site`)"})
+		"INDEX `hits_day_index` `day` TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY (`site`, `day`) PRIMARY KEY `site`"})
 
 	stmts = mustCreate(t, clickhouseG, "scratch", func(t *Blueprint) { t.Engine("Memory"); t.String("v") })
 	want(t, "memory engine takes no sorting key", stmts, []string{"CREATE TABLE `scratch` (`v` String) ENGINE = Memory"})

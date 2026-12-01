@@ -733,8 +733,8 @@ toggling has no effect inside a transaction.
 
 ```sh
 just test                      # SQLite, no setup needed
-docker compose up -d --wait    # Postgres 17 (pgvector), MySQL 8.4, MariaDB 11.8,
-                               # ClickHouse 25, MongoDB 9, Qdrant 1.15
+docker compose up -d --wait    # Postgres 19 (pgvector), MySQL 26.10, MariaDB 13.1,
+                               # ClickHouse 26, MongoDB 9, Qdrant 1.20
 just test-all                  # every engine
 ```
 
