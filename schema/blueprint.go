@@ -28,7 +28,47 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/stubbedev/storm/internal/sqltext"
 	"github.com/stubbedev/storm/orm"
+)
+
+const (
+	emptyLen            = 0
+	noName              = ""
+	firstItem           = 0
+	referencedColumnArg = 1
+)
+
+const (
+	defaultStringLength   = 255
+	defaultFloatPrecision = 53
+	defaultTimePrecision  = 0
+	defaultGeographySRID  = 4326
+	rememberTokenLength   = 100
+)
+
+const (
+	defaultUUIDColumn       = "uuid"
+	defaultULIDColumn       = "ulid"
+	defaultIPAddressColumn  = "ip_address"
+	defaultMACAddressColumn = "mac_address"
+	rememberTokenColumn     = "remember_token"
+	morphIDSuffix           = "_id"
+	morphTypeSuffix         = "_type"
+)
+
+const (
+	identityByDefault = "BY DEFAULT"
+	identityAlways    = "ALWAYS"
+)
+
+const (
+	errFmtForeignIDForNoKey     = "schema: ForeignIDFor(%s) on table %s: the model has no primary key to reference"
+	errFmtForeignIDForManualKey = "schema: ForeignIDFor(%s) on table %s: the model's key is set manually, so its column type is unknown; declare %s with its type and Constrained(%q, %q)"
+	errFmtKeyColumnNoKey        = "schema: cannot name the key column for table %s on %s: it has no primary key; pass the column"
+	errFmtGuessReferencedTable  = "schema: cannot guess the table %s.%s references: the name does not end in _%s; pass the table to Constrained"
+	errFmtIndexNoColumns        = "schema: cannot %s on table %s without columns"
+	errFmtDropNoName            = "schema: cannot %s on table %s: no name given"
 )
 
 // Blueprint collects column definitions and commands for one table.
@@ -61,7 +101,7 @@ type setting struct {
 }
 
 func (s sorting) declared() bool {
-	return len(s.orderBy) > 0 || s.unsorted || s.partitionBy != "" || s.ttl != "" || len(s.settings) > 0
+	return len(s.orderBy) > emptyLen || s.unsorted || s.partitionBy != noName || s.ttl != noName || len(s.settings) > emptyLen
 }
 
 type commandKind int
@@ -82,21 +122,37 @@ const (
 	cmdDropPrimary
 )
 
+const (
+	descPrimary      = "add a primary key"
+	descUnique       = "create a unique index"
+	descIndex        = "create an index"
+	descFullText     = "create a full text index"
+	descSpatial      = "create a spatial index"
+	descHnsw         = "create an hnsw vector index"
+	descForeign      = "add a foreign key"
+	descDropColumn   = "drop a column"
+	descRenameColumn = "rename a column"
+	descRenameIndex  = "rename an index"
+	descDropIndex    = "drop an index"
+	descDropForeign  = "drop a foreign key"
+	descDropPrimary  = "drop the primary key"
+)
+
 func (k commandKind) String() string {
 	return [...]string{
-		cmdPrimary:      "add a primary key",
-		cmdUnique:       "create a unique index",
-		cmdIndex:        "create an index",
-		cmdFullText:     "create a full text index",
-		cmdSpatial:      "create a spatial index",
-		cmdHnsw:         "create an hnsw vector index",
-		cmdForeign:      "add a foreign key",
-		cmdDropColumn:   "drop a column",
-		cmdRenameColumn: "rename a column",
-		cmdRenameIndex:  "rename an index",
-		cmdDropIndex:    "drop an index",
-		cmdDropForeign:  "drop a foreign key",
-		cmdDropPrimary:  "drop the primary key",
+		cmdPrimary:      descPrimary,
+		cmdUnique:       descUnique,
+		cmdIndex:        descIndex,
+		cmdFullText:     descFullText,
+		cmdSpatial:      descSpatial,
+		cmdHnsw:         descHnsw,
+		cmdForeign:      descForeign,
+		cmdDropColumn:   descDropColumn,
+		cmdRenameColumn: descRenameColumn,
+		cmdRenameIndex:  descRenameIndex,
+		cmdDropIndex:    descDropIndex,
+		cmdDropForeign:  descDropForeign,
+		cmdDropPrimary:  descDropPrimary,
 	}[k]
 }
 
@@ -218,7 +274,7 @@ func (b *Blueprint) Setting(name string, value any) {
 // ---------------------------------------------------------------------------
 
 // ID is an auto-incrementing big integer primary key named "id".
-func (b *Blueprint) ID(name ...string) *Column { return b.BigIncrements(first(name, "id")) }
+func (b *Blueprint) ID(name ...string) *Column { return b.BigIncrements(first(name, orm.DefaultKey)) }
 
 func (b *Blueprint) increments(name, typ string) *Column {
 	c := b.add(name, typ)
@@ -238,13 +294,13 @@ func (b *Blueprint) TinyIncrements(name string) *Column { return b.increments(na
 
 func (b *Blueprint) String(name string, length ...int) *Column {
 	c := b.add(name, TypeString)
-	c.Length = first(length, 255)
+	c.Length = first(length, defaultStringLength)
 	return c
 }
 
 func (b *Blueprint) Char(name string, length ...int) *Column {
 	c := b.add(name, TypeChar)
-	c.Length = first(length, 255)
+	c.Length = first(length, defaultStringLength)
 	return c
 }
 
@@ -279,7 +335,7 @@ func (b *Blueprint) Decimal(name string, precision, scale int) *Column {
 
 func (b *Blueprint) Float(name string, precision ...int) *Column {
 	c := b.add(name, TypeFloat)
-	c.Precision = first(precision, 53)
+	c.Precision = first(precision, defaultFloatPrecision)
 	return c
 }
 
@@ -315,7 +371,7 @@ func (b *Blueprint) TimestampTz(name string, precision ...int) *Column {
 
 func (b *Blueprint) timed(name, typ string, precision []int) *Column {
 	c := b.add(name, typ)
-	c.Precision = first(precision, 0)
+	c.Precision = first(precision, defaultTimePrecision)
 	return c
 }
 func (b *Blueprint) Year(name string) *Column { return b.add(name, TypeYear) }
@@ -324,21 +380,30 @@ func (b *Blueprint) JSON(name string) *Column   { return b.add(name, TypeJSON) }
 func (b *Blueprint) JSONB(name string) *Column  { return b.add(name, TypeJSONB) }
 func (b *Blueprint) Binary(name string) *Column { return b.add(name, TypeBinary) }
 
-func (b *Blueprint) UUID(name ...string) *Column { return b.add(first(name, "uuid"), TypeUUID) }
-func (b *Blueprint) ULID(name ...string) *Column { return b.add(first(name, "ulid"), TypeULID) }
+func (b *Blueprint) UUID(name ...string) *Column {
+	return b.add(first(name, defaultUUIDColumn), TypeUUID)
+}
+
+func (b *Blueprint) ULID(name ...string) *Column {
+	return b.add(first(name, defaultULIDColumn), TypeULID)
+}
 
 // UUIDPrimary is a UUID primary key (HasUuids models).
-func (b *Blueprint) UUIDPrimary(name ...string) *Column { return b.UUID(first(name, "id")).Primary() }
+func (b *Blueprint) UUIDPrimary(name ...string) *Column {
+	return b.UUID(first(name, orm.DefaultKey)).Primary()
+}
 
 // ULIDPrimary is a ULID primary key (HasUlids models).
-func (b *Blueprint) ULIDPrimary(name ...string) *Column { return b.ULID(first(name, "id")).Primary() }
+func (b *Blueprint) ULIDPrimary(name ...string) *Column {
+	return b.ULID(first(name, orm.DefaultKey)).Primary()
+}
 
 func (b *Blueprint) IPAddress(name ...string) *Column {
-	return b.add(first(name, "ip_address"), TypeIPAddress)
+	return b.add(first(name, defaultIPAddressColumn), TypeIPAddress)
 }
 
 func (b *Blueprint) MACAddress(name ...string) *Column {
-	return b.add(first(name, "mac_address"), TypeMACAddress)
+	return b.add(first(name, defaultMACAddressColumn), TypeMACAddress)
 }
 
 func (b *Blueprint) Enum(name string, allowed ...string) *Column {
@@ -363,7 +428,7 @@ func (b *Blueprint) Geometry(name string, subtype string, srid int) *Column {
 
 func (b *Blueprint) Geography(name string, subtype string, srid int) *Column {
 	c := b.add(name, TypeGeography)
-	c.Subtype, c.SRID = subtype, cmp.Or(srid, 4326)
+	c.Subtype, c.SRID = subtype, cmp.Or(srid, defaultGeographySRID)
 	return c
 }
 
@@ -385,8 +450,8 @@ func (b *Blueprint) ForeignULID(name string) *Column { return b.ULID(name) }
 // Constrained() then references the model's primary key column. Models with
 // manual keys have no known column type; declare their column explicitly.
 func (b *Blueprint) ForeignIDFor[M any, K comparable](t *orm.Table[M, K], column ...string) *Column {
-	if t.PrimaryKey == "" {
-		b.fail(fmt.Errorf("schema: ForeignIDFor(%s) on table %s: the model has no primary key to reference", t.Name, b.table))
+	if t.PrimaryKey == noName {
+		b.fail(fmt.Errorf(errFmtForeignIDForNoKey, t.Name, b.table))
 	}
 	name := b.keyColumn(t.Name, t.PrimaryKey, column)
 	var c *Column
@@ -398,7 +463,7 @@ func (b *Blueprint) ForeignIDFor[M any, K comparable](t *orm.Table[M, K], column
 	case orm.KeyULID:
 		c = b.ForeignULID(name)
 	default:
-		b.fail(fmt.Errorf("schema: ForeignIDFor(%s) on table %s: the model's key is set manually, so its column type is unknown; declare %s with its type and Constrained(%q, %q)",
+		b.fail(fmt.Errorf(errFmtForeignIDForManualKey,
 			t.Name, b.table, name, t.Name, t.PrimaryKey))
 		c = &Column{Name: name, bp: b}
 	}
@@ -409,24 +474,24 @@ func (b *Blueprint) ForeignIDFor[M any, K comparable](t *orm.Table[M, K], column
 // keyColumn is the column given, or the one a model's key is stored in
 // elsewhere: user_id.
 func (b *Blueprint) keyColumn(table, primaryKey string, column []string) string {
-	if len(column) > 0 && column[0] != "" {
-		return column[0]
+	if len(column) > emptyLen && column[firstItem] != noName {
+		return column[firstItem]
 	}
-	if primaryKey == "" {
-		b.fail(fmt.Errorf("schema: cannot name the key column for table %s on %s: it has no primary key; pass the column", table, b.table))
+	if primaryKey == noName {
+		b.fail(fmt.Errorf(errFmtKeyColumnNoKey, table, b.table))
 	}
-	return singular(table) + "_" + primaryKey
+	return singular(table) + nameSeparator + primaryKey
 }
 
 // Timestamps adds nullable created_at and updated_at.
 func (b *Blueprint) Timestamps(precision ...int) {
-	b.Timestamp("created_at", precision...).Nullable()
-	b.Timestamp("updated_at", precision...).Nullable()
+	b.Timestamp(orm.CreatedAtColumn, precision...).Nullable()
+	b.Timestamp(orm.UpdatedAtColumn, precision...).Nullable()
 }
 
 func (b *Blueprint) TimestampsTz(precision ...int) {
-	b.TimestampTz("created_at", precision...).Nullable()
-	b.TimestampTz("updated_at", precision...).Nullable()
+	b.TimestampTz(orm.CreatedAtColumn, precision...).Nullable()
+	b.TimestampTz(orm.UpdatedAtColumn, precision...).Nullable()
 }
 
 // NullableTimestamps is an alias of Timestamps.
@@ -434,17 +499,17 @@ func (b *Blueprint) NullableTimestamps(precision ...int) { b.Timestamps(precisio
 
 // Datetimes adds nullable created_at and updated_at datetime columns.
 func (b *Blueprint) Datetimes(precision ...int) {
-	b.DateTime("created_at", precision...).Nullable()
-	b.DateTime("updated_at", precision...).Nullable()
+	b.DateTime(orm.CreatedAtColumn, precision...).Nullable()
+	b.DateTime(orm.UpdatedAtColumn, precision...).Nullable()
 }
 
 // SoftDeletes adds a nullable deleted_at.
 func (b *Blueprint) SoftDeletes(name ...string) *Column {
-	return b.Timestamp(first(name, "deleted_at")).Nullable()
+	return b.Timestamp(first(name, orm.DeletedAtColumn)).Nullable()
 }
 
 func (b *Blueprint) SoftDeletesTz(name ...string) *Column {
-	return b.TimestampTz(first(name, "deleted_at")).Nullable()
+	return b.TimestampTz(first(name, orm.DeletedAtColumn)).Nullable()
 }
 
 // Morphs adds {name}_id and {name}_type with a composite index.
@@ -461,23 +526,25 @@ func (b *Blueprint) uuidCol(name string) *Column { return b.UUID(name) }
 func (b *Blueprint) ulidCol(name string) *Column { return b.ULID(name) }
 
 func (b *Blueprint) morphs(name string, id func(string) *Column, nullable bool) {
-	idc, typ := id(name+"_id"), b.String(name+"_type")
+	idc, typ := id(name+morphIDSuffix), b.String(name+morphTypeSuffix)
 	if nullable {
 		idc.Nullable()
 		typ.Nullable()
 	}
-	b.Index(name+"_type", name+"_id")
+	b.Index(name+morphTypeSuffix, name+morphIDSuffix)
 }
 
 // RememberToken adds a nullable remember_token string(100).
-func (b *Blueprint) RememberToken() *Column { return b.String("remember_token", 100).Nullable() }
+func (b *Blueprint) RememberToken() *Column {
+	return b.String(rememberTokenColumn, rememberTokenLength).Nullable()
+}
 
 // ---------------------------------------------------------------------------
 // Column modifiers
 // ---------------------------------------------------------------------------
 
 func (c *Column) Nullable(nullable ...bool) *Column {
-	c.IsNullable = len(nullable) == 0 || nullable[0]
+	c.IsNullable = len(nullable) == emptyLen || nullable[firstItem]
 	return c
 }
 func (c *Column) Unsigned() *Column              { c.IsUnsigned = true; return c }
@@ -502,10 +569,10 @@ func (c *Column) StoredAs(expr string) *Column { c.StoredExpr = expr; return c }
 func (c *Column) VirtualAs(expr string) *Column { c.VirtualExpr = expr; return c }
 
 // GeneratedAs makes the column a Postgres identity column (GENERATED BY DEFAULT AS IDENTITY).
-func (c *Column) GeneratedAs() *Column { c.Identity = "BY DEFAULT"; return c }
+func (c *Column) GeneratedAs() *Column { c.Identity = identityByDefault; return c }
 
 // Always makes an identity column GENERATED ALWAYS.
-func (c *Column) Always() *Column { c.Identity = "ALWAYS"; return c }
+func (c *Column) Always() *Column { c.Identity = identityAlways; return c }
 
 // UseCurrent defaults the column to the current timestamp.
 func (c *Column) UseCurrent() *Column { return c.Default(currentTimestamp{}) }
@@ -533,15 +600,15 @@ func (c *Column) HnswIndex(metric orm.VectorMetric) *Column {
 // (category_id -> categories); the column defaults to the model's primary
 // key, or "id".
 func (c *Column) Constrained(tableAndColumn ...string) *Foreign {
-	col := cmp.Or(c.refColumn, "id")
-	if len(tableAndColumn) > 1 {
-		col = tableAndColumn[1]
+	col := cmp.Or(c.refColumn, orm.DefaultKey)
+	if len(tableAndColumn) > referencedColumnArg {
+		col = tableAndColumn[referencedColumnArg]
 	}
 	table := first(tableAndColumn, c.refTable)
-	if table == "" {
-		stem, ok := strings.CutSuffix(c.Name, "_"+col)
-		if !ok || stem == "" {
-			c.bp.fail(fmt.Errorf("schema: cannot guess the table %s.%s references: the name does not end in _%s; pass the table to Constrained",
+	if table == noName {
+		stem, ok := strings.CutSuffix(c.Name, nameSeparator+col)
+		if !ok || stem == noName {
+			c.bp.fail(fmt.Errorf(errFmtGuessReferencedTable,
 				c.bp.table, c.Name, col))
 		}
 		table = pluralize(stem)
@@ -564,14 +631,21 @@ type Index struct {
 	Predicate  string // Where: the rows a partial index covers
 }
 
+const (
+	opClassCosine       = "vector_cosine_ops"
+	opClassInnerProduct = "vector_ip_ops"
+	opClassL2           = "vector_l2_ops"
+	algoHnsw            = "hnsw"
+)
+
 func vectorOpClass(m orm.VectorMetric) string {
 	switch m {
 	case orm.Cosine:
-		return "vector_cosine_ops"
+		return opClassCosine
 	case orm.InnerProduct:
-		return "vector_ip_ops"
+		return opClassInnerProduct
 	default:
-		return "vector_l2_ops"
+		return opClassL2
 	}
 }
 
@@ -622,14 +696,14 @@ func (b *Blueprint) SpatialIndex(cols ...string) *Index {
 // Nearest ordering an index-backed search instead of a sequential scan.
 func (b *Blueprint) HnswIndex(column string, metric orm.VectorMetric) *Index {
 	idx := b.index(cmdHnsw, suffixHnsw, []string{column})
-	idx.Algo = "hnsw"
+	idx.Algo = algoHnsw
 	idx.VectorOp = vectorOpClass(metric)
 	return idx
 }
 
 func (b *Blueprint) index(kind commandKind, suffix string, cols []string) *Index {
-	if len(cols) == 0 {
-		b.fail(fmt.Errorf("schema: cannot %s on table %s without columns", kind, b.table))
+	if len(cols) == emptyLen {
+		b.fail(fmt.Errorf(errFmtIndexNoColumns, kind, b.table))
 	}
 	idx := &Index{IndexName: indexName(b.table, suffix, cols), Columns: cols}
 	b.commands = append(b.commands, &command{kind: kind, index: idx, columns: cols})
@@ -660,19 +734,27 @@ type Foreign struct {
 	InitDefer  bool
 }
 
+const (
+	actionCascade    = "cascade"
+	actionRestrict   = "restrict"
+	actionSetNull    = "set null"
+	actionNoAction   = "no action"
+	actionSetDefault = "set default"
+)
+
 func (f *Foreign) References(cols ...string) *Foreign { f.RefColumns = cols; return f }
 func (f *Foreign) On(table string) *Foreign           { f.RefTable = table; return f }
 func (f *Foreign) Named(name string) *Foreign         { f.Name = name; return f }
 func (f *Foreign) OnDelete(action string) *Foreign    { f.OnDel = action; return f }
 func (f *Foreign) OnUpdate(action string) *Foreign    { f.OnUpd = action; return f }
-func (f *Foreign) CascadeOnDelete() *Foreign          { return f.OnDelete("cascade") }
-func (f *Foreign) RestrictOnDelete() *Foreign         { return f.OnDelete("restrict") }
-func (f *Foreign) NullOnDelete() *Foreign             { return f.OnDelete("set null") }
-func (f *Foreign) NoActionOnDelete() *Foreign         { return f.OnDelete("no action") }
-func (f *Foreign) CascadeOnUpdate() *Foreign          { return f.OnUpdate("cascade") }
-func (f *Foreign) RestrictOnUpdate() *Foreign         { return f.OnUpdate("restrict") }
-func (f *Foreign) NullOnUpdate() *Foreign             { return f.OnUpdate("set null") }
-func (f *Foreign) NoActionOnUpdate() *Foreign         { return f.OnUpdate("no action") }
+func (f *Foreign) CascadeOnDelete() *Foreign          { return f.OnDelete(actionCascade) }
+func (f *Foreign) RestrictOnDelete() *Foreign         { return f.OnDelete(actionRestrict) }
+func (f *Foreign) NullOnDelete() *Foreign             { return f.OnDelete(actionSetNull) }
+func (f *Foreign) NoActionOnDelete() *Foreign         { return f.OnDelete(actionNoAction) }
+func (f *Foreign) CascadeOnUpdate() *Foreign          { return f.OnUpdate(actionCascade) }
+func (f *Foreign) RestrictOnUpdate() *Foreign         { return f.OnUpdate(actionRestrict) }
+func (f *Foreign) NullOnUpdate() *Foreign             { return f.OnUpdate(actionSetNull) }
+func (f *Foreign) NoActionOnUpdate() *Foreign         { return f.OnUpdate(actionNoAction) }
 
 // Deferrable makes the constraint deferrable (Postgres).
 func (f *Foreign) Deferrable() *Foreign { f.Defer = true; return f }
@@ -754,19 +836,19 @@ func (b *Blueprint) DropConstrainedForeignIDFor[M any, K comparable](t *orm.Tabl
 	b.DropConstrainedForeignID(b.keyColumn(t.Name, t.PrimaryKey, column))
 }
 
-func (b *Blueprint) DropTimestamps()    { b.DropColumn("created_at", "updated_at") }
+func (b *Blueprint) DropTimestamps()    { b.DropColumn(orm.CreatedAtColumn, orm.UpdatedAtColumn) }
 func (b *Blueprint) DropTimestampsTz()  { b.DropTimestamps() }
-func (b *Blueprint) DropSoftDeletes()   { b.DropColumn("deleted_at") }
+func (b *Blueprint) DropSoftDeletes()   { b.DropColumn(orm.DeletedAtColumn) }
 func (b *Blueprint) DropSoftDeletesTz() { b.DropSoftDeletes() }
-func (b *Blueprint) DropRememberToken() { b.DropColumn("remember_token") }
+func (b *Blueprint) DropRememberToken() { b.DropColumn(rememberTokenColumn) }
 func (b *Blueprint) DropMorphs(name string) {
-	b.DropIndexOn(name+"_type", name+"_id")
-	b.DropColumn(name+"_type", name+"_id")
+	b.DropIndexOn(name+morphTypeSuffix, name+morphIDSuffix)
+	b.DropColumn(name+morphTypeSuffix, name+morphIDSuffix)
 }
 
 func (b *Blueprint) dropNamed(kind commandKind, name string) {
-	if name == "" {
-		b.fail(fmt.Errorf("schema: cannot %s on table %s: no name given", kind, b.table))
+	if name == noName {
+		b.fail(fmt.Errorf(errFmtDropNoName, kind, b.table))
 	}
 	b.commands = append(b.commands, &command{kind: kind, index: &Index{IndexName: name}})
 }
@@ -791,33 +873,44 @@ const (
 	suffixPkey     = "pkey"
 )
 
+const (
+	nameSeparator    = "_"
+	altNameSeparator = "-"
+)
+
+const (
+	renameFrom = iota
+	renameTo
+	renamePair
+)
+
 var ownedSuffixes = []string{suffixPrimary, suffixUnique, suffixIndex, suffixFullText, suffixSpatial, suffixHnsw, suffixForeign, suffixCheck, suffixSequence, suffixPkey}
 
-var nameSeparators = strings.NewReplacer("-", "_", ".", "_")
+var nameSeparators = strings.NewReplacer(altNameSeparator, nameSeparator, sqltext.QualifierSeparator, nameSeparator)
 
 // indexName follows Laravel's convention: users_email_unique.
 func indexName(table, suffix string, cols []string) string {
 	parts := append(append([]string{table}, cols...), suffix)
-	return strings.ToLower(nameSeparators.Replace(strings.Join(parts, "_")))
+	return strings.ToLower(nameSeparators.Replace(strings.Join(parts, nameSeparator)))
 }
 
 // renamedOwned maps a name that follows the conventions for an index,
 // constraint or sequence of table from onto table to; ok is false for any
 // other name, which a table rename leaves alone.
 func renamedOwned(name, from, to string) (string, bool) {
-	for _, p := range [][2]string{{strings.ToLower(nameSeparators.Replace(from)), strings.ToLower(nameSeparators.Replace(to))}, {from, to}} {
-		rest, ok := strings.CutPrefix(name, p[0]+"_")
-		if ok && slices.ContainsFunc(ownedSuffixes, func(s string) bool { return rest == s || strings.HasSuffix(rest, "_"+s) }) {
-			return p[1] + "_" + rest, true
+	for _, p := range [][renamePair]string{{strings.ToLower(nameSeparators.Replace(from)), strings.ToLower(nameSeparators.Replace(to))}, {from, to}} {
+		rest, ok := strings.CutPrefix(name, p[renameFrom]+nameSeparator)
+		if ok && slices.ContainsFunc(ownedSuffixes, func(s string) bool { return rest == s || strings.HasSuffix(rest, nameSeparator+s) }) {
+			return p[renameTo] + nameSeparator + rest, true
 		}
 	}
-	return "", false
+	return noName, false
 }
 
 func first[T comparable](vs []T, def T) T {
 	var zero T
-	if len(vs) > 0 && vs[0] != zero {
-		return vs[0]
+	if len(vs) > emptyLen && vs[firstItem] != zero {
+		return vs[firstItem]
 	}
 	return def
 }

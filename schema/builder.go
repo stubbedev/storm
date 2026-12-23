@@ -9,8 +9,61 @@ import (
 	"slices"
 	"time"
 
+	"github.com/stubbedev/storm/internal/sqltext"
 	"github.com/stubbedev/storm/orm"
 )
+
+const (
+	opRenameCollection     = "rename collection"
+	opCreateDatabase       = "create a database"
+	opDropDatabase         = "drop a database"
+	opListViews            = "list views"
+	opCreateView           = "create a view"
+	opDropView             = "drop a view"
+	opDropViews            = "drop views"
+	opDropCollection       = "drop collection"
+	opDisableForeignChecks = "disable foreign key checks"
+)
+
+const (
+	reasonDocDatabases     = "document stores create databases and collections on first write"
+	reasonFileDatabases    = "its databases are files; open one with orm.Open"
+	reasonViewsAreSQL      = "views are SQL"
+	reasonDuckDBForeignKey = "DuckDB always enforces foreign keys"
+)
+
+const (
+	sqlCreateDatabase          = "CREATE DATABASE "
+	sqlDropDatabaseIfExists    = "DROP DATABASE IF EXISTS "
+	sqlCreateView              = "CREATE VIEW "
+	sqlDropView                = "DROP VIEW "
+	sqlDropViewIfExists        = "DROP VIEW IF EXISTS "
+	sqlDropTableIfExists       = "DROP TABLE IF EXISTS "
+	sqlCascade                 = " CASCADE"
+	sqlDeferConstraints        = "SET CONSTRAINTS ALL DEFERRED"
+	sqlImmediateConstraints    = "SET CONSTRAINTS ALL IMMEDIATE"
+	sqlMySQLForeignKeyChecks   = "SELECT @@SESSION.foreign_key_checks"
+	sqlSQLiteForeignKeys       = "PRAGMA foreign_keys"
+	sqlMySQLNoBackslashEscapes = "SELECT @@SESSION.sql_mode LIKE '%NO_BACKSLASH_ESCAPES%'"
+)
+
+const (
+	errFmtDuckDBDropAndChange   = "schema: duckdb cannot drop and change table %s in one transaction: the drops must commit before the table changes; mark the migration NoTransaction or split it into two"
+	errFmtSQLiteForeignKeysInTx = "schema: sqlite cannot disable foreign keys on connection %q inside a transaction, where PRAGMA foreign_keys is ignored; run outside it (Migration.NoTransaction)"
+	errFmtReenableForeignKeys   = "schema: re-enabling foreign key checks on connection %q: %w"
+	errFmtReadForeignKeys       = "schema: reading foreign key enforcement on connection %q: %w"
+	errFmtResolveConnection     = "schema: resolving connection %q: %w"
+	errFmtNoDatabaseHandle      = "schema: connection %q has no database handle"
+	errFmtReadSQLMode           = "schema: reading the sql_mode of %q: %w"
+	errFmtNoSQLDialect          = "schema: connection %q has no SQL dialect"
+	errFmtNoSingleConnection    = "schema: connection %q (%T) cannot hand out a single connection"
+	errFmtTakeConnection        = "schema: taking a connection from %q: %w"
+	errFmtDiscardConnection     = "schema: discarding connection on %q: %w"
+	errFmtNoReadHandle          = "schema: connection %q has no database handle to read from"
+	errFmtReadRows              = "schema: reading %s: %w"
+)
+
+const minTransactionalStatements = 2
 
 // Builder runs schema operations on one connection (the Schema facade).
 type Builder struct {
@@ -93,9 +146,9 @@ func (s *Builder) Table(ctx context.Context, table string, fn func(*Blueprint)) 
 	if err != nil {
 		return err
 	}
-	if x.g.engine == engineDuckDB && len(drops) > 0 && len(stmts) > 0 {
+	if x.g.engine == engineDuckDB && len(drops) > emptyLen && len(stmts) > emptyLen {
 		if _, inTx := x.db.(*sql.Tx); inTx && x.pretend == nil {
-			return fmt.Errorf("schema: duckdb cannot drop and change table %s in one transaction: the drops must commit before the table changes; mark the migration NoTransaction or split it into two", table)
+			return fmt.Errorf(errFmtDuckDBDropAndChange, table)
 		}
 		if err := x.execAll(ctx, drops...); err != nil {
 			return err
@@ -146,7 +199,7 @@ func (s *Builder) DropColumns(ctx context.Context, table, column string, more ..
 // neither sequences nor indexes, refuses a table that has them.
 func (s *Builder) Rename(ctx context.Context, from, to string) error {
 	if ds, ok, err := s.docStore(ctx); err != nil || ok {
-		return thenRun(err, func() error { return docRefusal(ds, from, "rename collection", ds.RenameCollection(ctx, from, to)) })
+		return thenRun(err, func() error { return docRefusal(ds, from, opRenameCollection, ds.RenameCollection(ctx, from, to)) })
 	}
 	x, err := s.session(ctx)
 	if err != nil {
@@ -217,19 +270,19 @@ func (s *Builder) WhenTableDoesntHaveColumn(ctx context.Context, table, column s
 // (Schema::createDatabase); DropDatabaseIfExists drops one. SQLite and
 // DuckDB databases are files, opened rather than created, so they refuse.
 func (s *Builder) CreateDatabase(ctx context.Context, name string) error {
-	x, err := s.serverDatabase(ctx, name, "create a database")
+	x, err := s.serverDatabase(ctx, name, opCreateDatabase)
 	if err != nil {
 		return err
 	}
-	return x.exec(ctx, "CREATE DATABASE "+x.g.quote(name))
+	return x.exec(ctx, sqlCreateDatabase+x.g.quote(name))
 }
 
 func (s *Builder) DropDatabaseIfExists(ctx context.Context, name string) error {
-	x, err := s.serverDatabase(ctx, name, "drop a database")
+	x, err := s.serverDatabase(ctx, name, opDropDatabase)
 	if err != nil {
 		return err
 	}
-	return x.exec(ctx, "DROP DATABASE IF EXISTS "+x.g.quote(name))
+	return x.exec(ctx, sqlDropDatabaseIfExists+x.g.quote(name))
 }
 
 func (s *Builder) serverDatabase(ctx context.Context, name, op string) (session, error) {
@@ -237,21 +290,21 @@ func (s *Builder) serverDatabase(ctx context.Context, name, op string) (session,
 		if err != nil {
 			return session{}, err
 		}
-		return session{}, docUnsupported(ds, "", op+" "+name, "document stores create databases and collections on first write")
+		return session{}, docUnsupported(ds, noName, op+wordSeparator+name, reasonDocDatabases)
 	}
 	x, err := s.session(ctx)
 	if err != nil {
 		return session{}, err
 	}
 	if x.g.engine == engineSQLite || x.g.engine == engineDuckDB {
-		return session{}, x.g.unsupported("", op+" "+name, "its databases are files; open one with orm.Open")
+		return session{}, x.g.unsupported(noName, op+wordSeparator+name, reasonFileDatabases)
 	}
-	return x, x.g.checkIdentifiers("", name)
+	return x, x.g.checkIdentifiers(noName, name)
 }
 
 // Views lists the views on the connection (Schema::getViews).
 func (s *Builder) Views(ctx context.Context) ([]string, error) {
-	x, err := s.sqlOnly(ctx, "", "list views")
+	x, err := s.sqlOnly(ctx, noName, opListViews)
 	if err != nil {
 		return nil, err
 	}
@@ -265,49 +318,51 @@ func (s *Builder) HasView(ctx context.Context, name string) (bool, error) {
 
 // CreateView creates a view over a SELECT written in the engine's SQL.
 func (s *Builder) CreateView(ctx context.Context, name, query string) error {
-	x, err := s.sqlOnly(ctx, name, "create a view")
+	x, err := s.sqlOnly(ctx, name, opCreateView)
 	if err != nil {
 		return err
 	}
 	if err := x.g.checkIdentifiers(name, name); err != nil {
 		return err
 	}
-	return x.exec(ctx, "CREATE VIEW "+x.g.quote(name)+" AS "+query)
+	return x.exec(ctx, sqlCreateView+x.g.quote(name)+sqltext.As+query)
 }
 
-func (s *Builder) DropView(ctx context.Context, name string) error { return s.dropView(ctx, name, "") }
+func (s *Builder) DropView(ctx context.Context, name string) error {
+	return s.dropView(ctx, name, noName)
+}
 
 func (s *Builder) DropViewIfExists(ctx context.Context, name string) error {
-	return s.dropView(ctx, name, "IF EXISTS ")
+	return s.dropView(ctx, name, sqlIfExists)
 }
 
 func (s *Builder) dropView(ctx context.Context, name, ifExists string) error {
-	x, err := s.sqlOnly(ctx, name, "drop a view")
+	x, err := s.sqlOnly(ctx, name, opDropView)
 	if err != nil {
 		return err
 	}
 	if err := x.g.checkIdentifiers(name, name); err != nil {
 		return err
 	}
-	return x.exec(ctx, "DROP VIEW "+ifExists+x.g.quote(name))
+	return x.exec(ctx, sqlDropView+ifExists+x.g.quote(name))
 }
 
 // DropAllViews drops every view on the connection (migrate:fresh
 // --drop-views).
 func (s *Builder) DropAllViews(ctx context.Context) error {
-	x, err := s.sqlOnly(ctx, "", "drop views")
+	x, err := s.sqlOnly(ctx, noName, opDropViews)
 	if err != nil {
 		return err
 	}
 	views, err := x.views(ctx)
-	if err != nil || len(views) == 0 {
+	if err != nil || len(views) == emptyLen {
 		return err
 	}
 	if x.g.engine == enginePostgres {
-		return x.exec(ctx, "DROP VIEW IF EXISTS "+x.g.list(views)+" CASCADE")
+		return x.exec(ctx, sqlDropViewIfExists+x.g.list(views)+sqlCascade)
 	}
 	for _, v := range views {
-		if err := x.exec(ctx, "DROP VIEW IF EXISTS "+x.g.quote(v)); err != nil {
+		if err := x.exec(ctx, sqlDropViewIfExists+x.g.quote(v)); err != nil {
 			return err
 		}
 	}
@@ -321,7 +376,7 @@ func (s *Builder) sqlOnly(ctx context.Context, table, op string) (session, error
 		if err != nil {
 			return session{}, err
 		}
-		return session{}, docUnsupported(ds, table, op, "views are SQL")
+		return session{}, docUnsupported(ds, table, op, reasonViewsAreSQL)
 	}
 	return s.session(ctx)
 }
@@ -340,7 +395,7 @@ func (s *Builder) DropAllTables(ctx context.Context) error {
 				return err
 			}
 			for _, n := range names {
-				if err := docRefusal(ds, n, "drop collection", ds.DropCollection(ctx, n)); err != nil {
+				if err := docRefusal(ds, n, opDropCollection, ds.DropCollection(ctx, n)); err != nil {
 					return err
 				}
 			}
@@ -352,12 +407,12 @@ func (s *Builder) DropAllTables(ctx context.Context) error {
 		return err
 	}
 	tables, err := x.tables(ctx)
-	if err != nil || len(tables) == 0 {
+	if err != nil || len(tables) == emptyLen {
 		return err
 	}
 	switch x.g.engine {
 	case enginePostgres:
-		return x.exec(ctx, "DROP TABLE IF EXISTS "+x.g.list(tables)+" CASCADE")
+		return x.exec(ctx, sqlDropTableIfExists+x.g.list(tables)+sqlCascade)
 	case engineDuckDB:
 		ordered, err := x.duckdbDropOrder(ctx, tables)
 		if err != nil {
@@ -410,7 +465,7 @@ func (s *Builder) WithoutForeignKeyConstraints(ctx context.Context, fn func(ctx 
 	case engineClickHouse:
 		return fn(ctx)
 	case engineDuckDB:
-		return x.g.unsupported("", "disable foreign key checks", "DuckDB always enforces foreign keys")
+		return x.g.unsupported(noName, opDisableForeignChecks, reasonDuckDBForeignKey)
 	case enginePostgres:
 		return x.withDeferredConstraints(ctx, s, fn)
 	}
@@ -423,14 +478,14 @@ func (s *Builder) WithoutForeignKeyConstraints(ctx context.Context, fn func(ctx 
 			return true, errors.Join(err, fn(ctx))
 		}
 		if _, inTx := x.db.(*sql.Tx); inTx && x.g.engine == engineSQLite {
-			return true, fmt.Errorf("schema: sqlite cannot disable foreign keys on connection %q inside a transaction, where PRAGMA foreign_keys is ignored; run outside it (Migration.NoTransaction)", x.name)
+			return true, fmt.Errorf(errFmtSQLiteForeignKeysInTx, x.name)
 		}
 		if err := x.exec(ctx, x.g.foreignKeyChecks(false)); err != nil {
 			return false, err
 		}
 		err = fn(ctx)
 		if rerr := x.exec(ctx, x.g.foreignKeyChecks(true)); rerr != nil {
-			return false, errors.Join(err, fmt.Errorf("schema: re-enabling foreign key checks on connection %q: %w", x.name, rerr))
+			return false, errors.Join(err, fmt.Errorf(errFmtReenableForeignKeys, x.name, rerr))
 		}
 		return true, err
 	})
@@ -438,33 +493,33 @@ func (s *Builder) WithoutForeignKeyConstraints(ctx context.Context, fn func(ctx 
 
 func (x session) withDeferredConstraints(ctx context.Context, s *Builder, fn func(ctx context.Context) error) error {
 	if x.pretend != nil {
-		return errors.Join(x.exec(ctx, "SET CONSTRAINTS ALL DEFERRED"), fn(ctx), x.exec(ctx, "SET CONSTRAINTS ALL IMMEDIATE"))
+		return errors.Join(x.exec(ctx, sqlDeferConstraints), fn(ctx), x.exec(ctx, sqlImmediateConstraints))
 	}
 	return orm.TransactionOn(ctx, s.conn, func(ctx context.Context) error {
 		x, err := s.session(ctx)
 		if err != nil {
 			return err
 		}
-		if err := x.exec(ctx, "SET CONSTRAINTS ALL DEFERRED"); err != nil {
+		if err := x.exec(ctx, sqlDeferConstraints); err != nil {
 			return err
 		}
 		if err := fn(ctx); err != nil {
 			return err
 		}
-		return x.exec(ctx, "SET CONSTRAINTS ALL IMMEDIATE")
+		return x.exec(ctx, sqlImmediateConstraints)
 	})
 }
 
 // foreignKeysOn reads the session's foreign key enforcement on SQLite and MySQL.
 func (x session) foreignKeysOn(ctx context.Context) (bool, error) {
-	q := "SELECT @@SESSION.foreign_key_checks"
+	q := sqlMySQLForeignKeyChecks
 	if x.g.engine == engineSQLite {
-		q = "PRAGMA foreign_keys"
+		q = sqlSQLiteForeignKeys
 	}
 	var on bool
 	err := x.query(ctx, q, nil, func(r *sql.Rows) error { return r.Scan(&on) })
 	if err != nil {
-		return false, fmt.Errorf("schema: reading foreign key enforcement on connection %q: %w", x.name, err)
+		return false, fmt.Errorf(errFmtReadForeignKeys, x.name, err)
 	}
 	return on, nil
 }
@@ -475,16 +530,16 @@ func (x session) foreignKeysOn(ctx context.Context) (bool, error) {
 func (s *Builder) DriverName(ctx context.Context) (string, error) {
 	if ds, ok, err := s.docStore(ctx); err != nil || ok {
 		if err != nil {
-			return "", err
+			return noName, err
 		}
 		return ds.Engine(), nil
 	}
 	c, err := orm.Connection(ctx, s.conn)
 	if err != nil {
-		return "", err
+		return noName, err
 	}
 	if c.Dialect == nil {
-		return "", s.notSQL()
+		return noName, s.notSQL()
 	}
 	return c.Dialect.Name(), nil
 }
@@ -512,7 +567,7 @@ type session struct {
 func (s *Builder) session(ctx context.Context) (session, error) {
 	c, err := orm.Connection(ctx, s.conn)
 	if err != nil {
-		return session{}, fmt.Errorf("schema: resolving connection %q: %w", s.conn, err)
+		return session{}, fmt.Errorf(errFmtResolveConnection, s.conn, err)
 	}
 	if c.Doc != nil || c.Dialect == nil {
 		return session{}, s.notSQL()
@@ -523,21 +578,21 @@ func (s *Builder) session(ctx context.Context) (session, error) {
 	}
 	x := session{name: s.conn, db: c.DB, dialect: c.Dialect, g: g, pretend: s.pretend}
 	if x.db == nil && x.pretend == nil {
-		return session{}, fmt.Errorf("schema: connection %q has no database handle", s.conn)
+		return session{}, fmt.Errorf(errFmtNoDatabaseHandle, s.conn)
 	}
 	if g.mysqlFamily() && x.db != nil {
-		err := x.query(ctx, "SELECT @@SESSION.sql_mode LIKE '%NO_BACKSLASH_ESCAPES%'", nil, func(r *sql.Rows) error {
+		err := x.query(ctx, sqlMySQLNoBackslashEscapes, nil, func(r *sql.Rows) error {
 			return r.Scan(&x.g.noBackslashEscapes)
 		})
 		if err != nil {
-			return session{}, fmt.Errorf("schema: reading the sql_mode of %q: %w", s.conn, err)
+			return session{}, fmt.Errorf(errFmtReadSQLMode, s.conn, err)
 		}
 	}
 	return x, nil
 }
 
 func (s *Builder) notSQL() error {
-	return fmt.Errorf("schema: connection %q has no SQL dialect", s.conn)
+	return fmt.Errorf(errFmtNoSQLDialect, s.conn)
 }
 
 // pinned runs fn on a single connection: the transaction's or held one's
@@ -558,11 +613,11 @@ func (s *Builder) pinned(ctx context.Context, fn func(ctx context.Context, x ses
 		Conn(ctx context.Context) (*sql.Conn, error)
 	})
 	if !ok {
-		return fmt.Errorf("schema: connection %q (%T) cannot hand out a single connection", s.conn, x.db)
+		return fmt.Errorf(errFmtNoSingleConnection, s.conn, x.db)
 	}
 	conn, err := pool.Conn(ctx)
 	if err != nil {
-		return fmt.Errorf("schema: taking a connection from %q: %w", s.conn, err)
+		return fmt.Errorf(errFmtTakeConnection, s.conn, err)
 	}
 	x.db = conn
 	reusable, err := fn(orm.WithConn(ctx, s.conn, conn), x)
@@ -570,7 +625,7 @@ func (s *Builder) pinned(ctx context.Context, fn func(ctx context.Context, x ses
 		return errors.Join(err, conn.Close())
 	}
 	if derr := conn.Raw(func(any) error { return sqldriver.ErrBadConn }); !errors.Is(derr, sqldriver.ErrBadConn) {
-		err = errors.Join(err, fmt.Errorf("schema: discarding connection on %q: %w", s.conn, derr))
+		err = errors.Join(err, fmt.Errorf(errFmtDiscardConnection, s.conn, derr))
 	}
 	return err
 }
@@ -591,7 +646,7 @@ func (s *Builder) run(ctx context.Context, compile func(grammar) ([]string, erro
 // transactional DDL they run in a transaction (a savepoint on a held
 // connection), so a failing statement leaves the table as it was.
 func (x session) execAll(ctx context.Context, stmts ...string) error {
-	if len(stmts) < 2 || x.pretend != nil || !x.g.transactionalDDL() {
+	if len(stmts) < minTransactionalStatements || x.pretend != nil || !x.g.transactionalDDL() {
 		return x.exec(ctx, stmts...)
 	}
 	switch x.db.(type) {
@@ -638,7 +693,7 @@ func (x session) execArgs(ctx context.Context, stmt string, args ...any) error {
 // query runs a read on the session's handle and calls each for every row.
 func (x session) query(ctx context.Context, q string, args []any, each func(*sql.Rows) error) error {
 	if x.db == nil {
-		return fmt.Errorf("schema: connection %q has no database handle to read from", x.name)
+		return fmt.Errorf(errFmtNoReadHandle, x.name)
 	}
 	rows, err := x.db.QueryContext(ctx, q, args...)
 	if err != nil {
@@ -647,7 +702,7 @@ func (x session) query(ctx context.Context, q string, args []any, each func(*sql
 	defer closeRows(rows)
 	for rows.Next() {
 		if err := each(rows); err != nil {
-			return fmt.Errorf("schema: reading %s: %w", q, err)
+			return fmt.Errorf(errFmtReadRows, q, err)
 		}
 	}
 	return rows.Err()

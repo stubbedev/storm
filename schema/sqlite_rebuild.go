@@ -7,6 +7,39 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/stubbedev/storm/internal/sqltext"
+)
+
+const (
+	errFmtPretendAfterRename = "schema: sqlite cannot pretend to rebuild table %s after renaming its columns: the rebuild reads the renamed table from the database; rename in a separate Table call"
+	errFmtRebuildInTx        = "schema: sqlite cannot rebuild table %s inside a transaction while foreign keys are enforced: PRAGMA foreign_keys is ignored there, and dropping the old table would fire ON DELETE actions on rows referencing it; run the migration with NoTransaction"
+	errFmtReenableFKs        = "schema: re-enabling foreign keys on connection %q: %w"
+	errFmtFKViolation        = "%s rowid %d references a missing %s row"
+	errFmtRebuildBreaksFKs   = "schema: sqlite: rebuilding table %s would break %d foreign key(s): %s"
+	errFmtNoTable            = "schema: sqlite cannot rebuild table %s: it does not exist%s"
+	errFmtNoDefinition       = "schema: sqlite: no definition for column %s.%s in %q"
+	errFmtReadTriggers       = "schema: sqlite: reading the triggers of %s: %w"
+	errFmtReadLegacyAlter    = "schema: sqlite: reading legacy_alter_table: %w"
+	errFmtNotFoundInSQL      = "schema: sqlite: cannot find %s in %q"
+	errFmtRenameIndex        = "schema: sqlite: renaming index %s with table %s: %w"
+	errFmtMissing            = "schema: sqlite: table %s has no %s %s"
+	errFmtColumnExists       = "schema: sqlite: table %s already has a column %s"
+	errFmtWhileRebuilding    = "schema: sqlite: cannot %s while rebuilding table %s"
+	errFmtInlineKey          = "schema: sqlite: table %s cannot take the primary key (%s): column %s is declared as its key; DropPrimary first"
+	reasonPretendMissing     = " (pretend mode reads the live database, where an earlier pending statement has not created it)"
+	violationSeparator       = "; "
+)
+
+const (
+	sqliteForeignKeyCheck   = "PRAGMA foreign_key_check"
+	sqliteLegacyAlterTable  = "PRAGMA legacy_alter_table"
+	sqliteColumnsXInfoQuery = "SELECT name, hidden IN (2, 3) FROM pragma_table_xinfo(?) ORDER BY cid"
+	sqliteIndexSQLQuery     = "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL ORDER BY name"
+	sqliteTriggerSQLQuery   = "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ? AND sql IS NOT NULL ORDER BY name"
+	sqliteRebuildPrefix     = "__temp__"
+	sqliteSequenceCopy      = ", seq FROM sqlite_sequence WHERE name = "
+	sqlSelect               = " SELECT "
 )
 
 // rebuildSQLite applies alterations SQLite's ALTER TABLE cannot express —
@@ -28,8 +61,8 @@ import (
 func (s *Builder) rebuildSQLite(ctx context.Context, x session, bp *Blueprint) error {
 	renames, rest := splitRenames(bp.commands)
 	if x.pretend != nil {
-		if len(renames) > 0 {
-			return fmt.Errorf("schema: sqlite cannot pretend to rebuild table %s after renaming its columns: the rebuild reads the renamed table from the database; rename in a separate Table call", bp.table)
+		if len(renames) > emptyLen {
+			return fmt.Errorf(errFmtPretendAfterRename, bp.table)
 		}
 		stmts, err := x.planRebuild(ctx, bp, rest)
 		if err != nil {
@@ -43,7 +76,7 @@ func (s *Builder) rebuildSQLite(ctx context.Context, x session, bp *Blueprint) e
 			return true, err
 		}
 		if _, inTx := x.db.(*sql.Tx); inTx && on {
-			return true, fmt.Errorf("schema: sqlite cannot rebuild table %s inside a transaction while foreign keys are enforced: PRAGMA foreign_keys is ignored there, and dropping the old table would fire ON DELETE actions on rows referencing it; run the migration with NoTransaction", bp.table)
+			return true, fmt.Errorf(errFmtRebuildInTx, bp.table)
 		}
 		if on {
 			if err := x.exec(ctx, x.g.foreignKeyChecks(false)); err != nil {
@@ -74,7 +107,7 @@ func (s *Builder) rebuildSQLite(ctx context.Context, x session, bp *Blueprint) e
 		})
 		if on {
 			if rerr := x.exec(ctx, x.g.foreignKeyChecks(true)); rerr != nil {
-				return false, errors.Join(err, fmt.Errorf("schema: re-enabling foreign keys on connection %q: %w", x.name, rerr))
+				return false, errors.Join(err, fmt.Errorf(errFmtReenableFKs, x.name, rerr))
 			}
 		}
 		return true, err
@@ -96,20 +129,20 @@ func splitRenames(cmds []*command) (renames, rest []*command) {
 // transaction.
 func (x session) savepoint(ctx context.Context, fn func() error) error {
 	const name = "storm_rebuild"
-	if err := x.exec(ctx, "SAVEPOINT "+name); err != nil {
+	if err := x.exec(ctx, sqltext.Savepoint+name); err != nil {
 		return err
 	}
 	if err := fn(); err != nil {
-		return errors.Join(err, x.exec(ctx, "ROLLBACK TO SAVEPOINT "+name, "RELEASE SAVEPOINT "+name))
+		return errors.Join(err, x.exec(ctx, sqltext.RollbackToSavepoint+name, sqltext.ReleaseSavepoint+name))
 	}
-	return x.exec(ctx, "RELEASE SAVEPOINT "+name)
+	return x.exec(ctx, sqltext.ReleaseSavepoint+name)
 }
 
 // sqliteForeignKeyViolations fails when rows of table, or rows referencing
 // it, break a foreign key.
 func (x session) sqliteForeignKeyViolations(ctx context.Context, table string) error {
 	var found []string
-	err := x.query(ctx, "PRAGMA foreign_key_check", nil, func(r *sql.Rows) error {
+	err := x.query(ctx, sqliteForeignKeyCheck, nil, func(r *sql.Rows) error {
 		var child, parent string
 		var rowid sql.NullInt64
 		var fkid int
@@ -117,15 +150,15 @@ func (x session) sqliteForeignKeyViolations(ctx context.Context, table string) e
 			return err
 		}
 		if child == table || parent == table {
-			found = append(found, fmt.Sprintf("%s rowid %d references a missing %s row", child, rowid.Int64, parent))
+			found = append(found, fmt.Sprintf(errFmtFKViolation, child, rowid.Int64, parent))
 		}
 		return nil
 	})
 	if err != nil {
 		return err
 	}
-	if len(found) > 0 {
-		return fmt.Errorf("schema: sqlite: rebuilding table %s would break %d foreign key(s): %s", table, len(found), strings.Join(found, "; "))
+	if len(found) > emptyLen {
+		return fmt.Errorf(errFmtRebuildBreaksFKs, table, len(found), strings.Join(found, violationSeparator))
 	}
 	return nil
 }
@@ -174,23 +207,23 @@ func (x session) sqliteTable(ctx context.Context, table string) (sqliteTable, er
 		return sqliteTable{}, err
 	}
 	if !found {
-		reason := ""
+		reason := noValue
 		if x.pretend != nil {
-			reason = " (pretend mode reads the live database, where an earlier pending statement has not created it)"
+			reason = reasonPretendMissing
 		}
-		return sqliteTable{}, fmt.Errorf("schema: sqlite cannot rebuild table %s: it does not exist%s", table, reason)
+		return sqliteTable{}, fmt.Errorf(errFmtNoTable, table, reason)
 	}
 	parsed := parseCreate(create)
 	defs := parsed.defs
 	t := sqliteTable{constraints: parsed.constraints}
-	err = x.query(ctx, "SELECT name, hidden IN (2, 3) FROM pragma_table_xinfo(?) ORDER BY cid", []any{table}, func(r *sql.Rows) error {
+	err = x.query(ctx, sqliteColumnsXInfoQuery, []any{table}, func(r *sql.Rows) error {
 		var c sqliteColumn
 		if err := r.Scan(&c.name, &c.generated); err != nil {
 			return err
 		}
 		def, ok := defs[c.name]
 		if !ok {
-			return fmt.Errorf("schema: sqlite: no definition for column %s.%s in %q", table, c.name, create)
+			return fmt.Errorf(errFmtNoDefinition, table, c.name, create)
 		}
 		c.def, c.existing = def, true
 		t.columns = append(t.columns, c)
@@ -206,13 +239,13 @@ func (x session) sqliteTable(ctx context.Context, table string) (sqliteTable, er
 	if err != nil {
 		return sqliteTable{}, err
 	}
-	err = x.query(ctx, "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL ORDER BY name",
+	err = x.query(ctx, sqliteIndexSQLQuery,
 		[]any{table}, func(r *sql.Rows) error {
 			var ix sqliteIndex
 			if err := r.Scan(&ix.name, &ix.sql); err != nil {
 				return err
 			}
-			if i := slices.IndexFunc(infos, func(info IndexInfo) bool { return info.Name == ix.name }); i >= 0 {
+			if i := slices.IndexFunc(infos, func(info IndexInfo) bool { return info.Name == ix.name }); i != notFound {
 				ix.cols = infos[i].Columns
 			}
 			t.indexes = append(t.indexes, ix)
@@ -227,16 +260,16 @@ func (x session) sqliteTable(ctx context.Context, table string) (sqliteTable, er
 	}
 	for _, f := range fkInfos {
 		fk := &Foreign{Name: f.Name, Columns: f.Columns, RefTable: f.ForeignTable, RefColumns: f.ForeignColumns}
-		if f.OnDelete != "no action" {
+		if f.OnDelete != actionNoAction {
 			fk.OnDel = f.OnDelete
 		}
-		if f.OnUpdate != "no action" {
+		if f.OnUpdate != actionNoAction {
 			fk.OnUpd = f.OnUpdate
 		}
 		t.fks = append(t.fks, fk)
 	}
 	t.autoinc = slices.ContainsFunc(t.columns, func(c sqliteColumn) bool { return autoincrementDef(c.def) })
-	err = x.query(ctx, "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ? AND sql IS NOT NULL ORDER BY name", []any{table}, func(r *sql.Rows) error {
+	err = x.query(ctx, sqliteTriggerSQLQuery, []any{table}, func(r *sql.Rows) error {
 		var trigger string
 		if err := r.Scan(&trigger); err != nil {
 			return err
@@ -245,24 +278,26 @@ func (x session) sqliteTable(ctx context.Context, table string) (sqliteTable, er
 		return nil
 	})
 	if err != nil {
-		return sqliteTable{}, fmt.Errorf("schema: sqlite: reading the triggers of %s: %w", table, err)
+		return sqliteTable{}, fmt.Errorf(errFmtReadTriggers, table, err)
 	}
-	err = x.query(ctx, "PRAGMA legacy_alter_table", nil, func(r *sql.Rows) error { return r.Scan(&t.legacyAlter) })
+	err = x.query(ctx, sqliteLegacyAlterTable, nil, func(r *sql.Rows) error { return r.Scan(&t.legacyAlter) })
 	if err != nil {
-		return sqliteTable{}, fmt.Errorf("schema: sqlite: reading legacy_alter_table: %w", err)
+		return sqliteTable{}, fmt.Errorf(errFmtReadLegacyAlter, err)
 	}
 	return t, nil
 }
 
+const firstMention = 1
+
 // renameInSQL replaces the first mention of identifier from, quoted or
 // bare, in an SQLite statement, failing when it names it in neither form.
 func (g grammar) renameInSQL(stmt, from, to string) (string, error) {
-	text := strings.Replace(stmt, g.quote(from), g.quote(to), 1)
+	text := strings.Replace(stmt, g.quote(from), g.quote(to), firstMention)
 	if text == stmt {
-		text = strings.Replace(text, " "+from+" ", " "+g.quote(to)+" ", 1)
+		text = strings.Replace(text, sqltext.Space+from+sqltext.Space, sqltext.Space+g.quote(to)+sqltext.Space, firstMention)
 	}
 	if text == stmt {
-		return "", fmt.Errorf("schema: sqlite: cannot find %s in %q", from, stmt)
+		return noSQL, fmt.Errorf(errFmtNotFoundInSQL, from, stmt)
 	}
 	return text, nil
 }
@@ -272,7 +307,7 @@ func (g grammar) renameInSQL(stmt, from, to string) (string, error) {
 // called from. Constraint names are local to their table and stay.
 func (x session) sqliteOwnedRenames(ctx context.Context, from, to string) ([]string, error) {
 	var stmts []string
-	err := x.query(ctx, "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL ORDER BY name",
+	err := x.query(ctx, sqliteIndexSQLQuery,
 		[]any{from}, func(r *sql.Rows) error {
 			var name, create string
 			if err := r.Scan(&name, &create); err != nil {
@@ -287,22 +322,33 @@ func (x session) sqliteOwnedRenames(ctx context.Context, from, to string) ([]str
 				text, err = x.g.renameInSQL(text, from, to)
 			}
 			if err != nil {
-				return fmt.Errorf("schema: sqlite: renaming index %s with table %s: %w", name, from, err)
+				return fmt.Errorf(errFmtRenameIndex, name, from, err)
 			}
-			stmts = append(stmts, "DROP INDEX "+x.g.quote(name), text)
+			stmts = append(stmts, sqlDropIndex+x.g.quote(name), text)
 			return nil
 		})
 	return stmts, err
 }
 
 func autoincrementDef(def string) bool {
-	return strings.Contains(strings.ToUpper(def), "AUTOINCREMENT")
+	return strings.Contains(strings.ToUpper(def), sqlAutoinc)
 }
 
 func inlinePrimaryKey(def string) bool {
 	_, rest := splitName(def)
-	return strings.Contains(strings.ToUpper(rest), "PRIMARY KEY")
+	return strings.Contains(strings.ToUpper(rest), sqlPrimaryKey)
 }
+
+const (
+	missingColumn     = "column"
+	missingPrimaryKey = "primary key"
+	missingForeignKey = "foreign key"
+	missingIndex      = "index"
+	toChange          = " to change"
+	toDrop            = "to drop"
+	toRename          = " to rename"
+	primaryKeySlot    = 1
+)
 
 // planSQLiteRebuild applies cmds and bp's column definitions to the
 // existing table t and compiles the rebuild. Every name the blueprint
@@ -314,7 +360,7 @@ func (g grammar) planSQLiteRebuild(bp *Blueprint, cmds []*command, t sqliteTable
 		return slices.IndexFunc(cols, func(c sqliteColumn) bool { return c.name == name })
 	}
 	missing := func(what, name string) error {
-		return fmt.Errorf("schema: sqlite: table %s has no %s %s", table, what, name)
+		return fmt.Errorf(errFmtMissing, table, what, name)
 	}
 	for _, c := range bp.columns {
 		def, err := g.column(c)
@@ -323,14 +369,14 @@ func (g grammar) planSQLiteRebuild(bp *Blueprint, cmds []*command, t sqliteTable
 		}
 		i := find(c.Name)
 		switch {
-		case c.Changed && i < 0:
-			return nil, missing("column", c.Name+" to change")
+		case c.Changed && i == notFound:
+			return nil, missing(missingColumn, c.Name+toChange)
 		case c.Changed:
-			cols[i].def, cols[i].generated = def, c.StoredExpr != "" || c.VirtualExpr != ""
-		case i >= 0:
-			return nil, fmt.Errorf("schema: sqlite: table %s already has a column %s", table, c.Name)
+			cols[i].def, cols[i].generated = def, c.StoredExpr != noValue || c.VirtualExpr != noValue
+		case i != notFound:
+			return nil, fmt.Errorf(errFmtColumnExists, table, c.Name)
 		default:
-			cols = append(cols, sqliteColumn{name: c.Name, def: def, generated: c.StoredExpr != "" || c.VirtualExpr != ""})
+			cols = append(cols, sqliteColumn{name: c.Name, def: def, generated: c.StoredExpr != noValue || c.VirtualExpr != noValue})
 		}
 		if c.IsAutoIncrement {
 			pk = []string{c.Name}
@@ -342,10 +388,10 @@ func (g grammar) planSQLiteRebuild(bp *Blueprint, cmds []*command, t sqliteTable
 		case cmdDropColumn:
 			for _, name := range cmd.columns {
 				i := find(name)
-				if i < 0 {
-					return nil, missing("column", name+" to drop")
+				if i == notFound {
+					return nil, missing(missingColumn, name+sqltext.Space+toDrop)
 				}
-				cols = slices.Delete(cols, i, i+1)
+				cols = slices.Delete(cols, i, i+deleteSpan)
 				indexes = slices.DeleteFunc(indexes, func(ix sqliteIndex) bool { return slices.Contains(ix.cols, name) })
 				fks = slices.DeleteFunc(fks, func(f *Foreign) bool { return slices.Contains(f.Columns, name) })
 				pk = slices.DeleteFunc(pk, func(c string) bool { return c == name })
@@ -353,12 +399,12 @@ func (g grammar) planSQLiteRebuild(bp *Blueprint, cmds []*command, t sqliteTable
 		case cmdPrimary:
 			pk = cmd.columns
 		case cmdDropPrimary:
-			if len(pk) == 0 {
-				return nil, missing("primary key", "to drop")
+			if len(pk) == emptyLen {
+				return nil, missing(missingPrimaryKey, toDrop)
 			}
 			pk = nil
 			for i := range cols {
-				cols[i].def = strings.Replace(cols[i].def, " PRIMARY KEY AUTOINCREMENT", "", 1)
+				cols[i].def = strings.Replace(cols[i].def, sqliteAutoincrementKey, noSQL, firstMention)
 			}
 		case cmdForeign:
 			fks = append(fks, cmd.foreign)
@@ -366,7 +412,7 @@ func (g grammar) planSQLiteRebuild(bp *Blueprint, cmds []*command, t sqliteTable
 			n := len(fks)
 			fks = slices.DeleteFunc(fks, func(f *Foreign) bool { return f.Name == cmd.index.IndexName })
 			if len(fks) == n {
-				return nil, missing("foreign key", cmd.index.IndexName)
+				return nil, missing(missingForeignKey, cmd.index.IndexName)
 			}
 		case cmdUnique, cmdIndex, cmdFullText, cmdSpatial, cmdHnsw:
 			stmt, err := g.createIndex(table, cmd, false)
@@ -378,12 +424,12 @@ func (g grammar) planSQLiteRebuild(bp *Blueprint, cmds []*command, t sqliteTable
 			n := len(indexes)
 			indexes = slices.DeleteFunc(indexes, func(ix sqliteIndex) bool { return ix.name == cmd.index.IndexName })
 			if len(indexes) == n {
-				return nil, missing("index", cmd.index.IndexName)
+				return nil, missing(missingIndex, cmd.index.IndexName)
 			}
 		case cmdRenameIndex:
 			i := slices.IndexFunc(indexes, func(ix sqliteIndex) bool { return ix.name == cmd.from })
-			if i < 0 {
-				return nil, missing("index", cmd.from+" to rename")
+			if i == notFound {
+				return nil, missing(missingIndex, cmd.from+toRename)
 			}
 			text, err := g.renameInSQL(indexes[i].sql, cmd.from, cmd.to)
 			if err != nil {
@@ -391,13 +437,13 @@ func (g grammar) planSQLiteRebuild(bp *Blueprint, cmds []*command, t sqliteTable
 			}
 			indexes[i].sql, indexes[i].name = text, cmd.to
 		default:
-			return nil, fmt.Errorf("schema: sqlite: cannot %s while rebuilding table %s", cmd.kind, table)
+			return nil, fmt.Errorf(errFmtWhileRebuilding, cmd.kind, table)
 		}
 	}
 
-	tmp := "__temp__" + table
-	defs := make([]string, 0, len(cols)+len(fks)+len(t.constraints)+1)
-	autoinc, inlinePK := false, ""
+	tmp := sqliteRebuildPrefix + table
+	defs := make([]string, emptyLen, len(cols)+len(fks)+len(t.constraints)+primaryKeySlot)
+	autoinc, inlinePK := false, noValue
 	for _, c := range cols {
 		defs = append(defs, c.def)
 		autoinc = autoinc || autoincrementDef(c.def)
@@ -406,11 +452,10 @@ func (g grammar) planSQLiteRebuild(bp *Blueprint, cmds []*command, t sqliteTable
 		}
 	}
 	switch {
-	case inlinePK != "" && len(pk) > 0 && !slices.Equal(pk, []string{inlinePK}):
-		return nil, fmt.Errorf("schema: sqlite: table %s cannot take the primary key (%s): column %s is declared as its key; DropPrimary first",
-			table, strings.Join(pk, ", "), inlinePK)
-	case len(pk) > 0 && inlinePK == "":
-		defs = append(defs, "PRIMARY KEY ("+g.list(pk)+")")
+	case inlinePK != noValue && len(pk) > emptyLen && !slices.Equal(pk, []string{inlinePK}):
+		return nil, fmt.Errorf(errFmtInlineKey, table, strings.Join(pk, sqltext.ListSeparator), inlinePK)
+	case len(pk) > emptyLen && inlinePK == noValue:
+		defs = append(defs, sqlPrimaryKey+listOpen+g.list(pk)+sqltext.CloseParen)
 	}
 	for _, f := range fks {
 		def, err := g.foreign(table, f)
@@ -427,20 +472,20 @@ func (g grammar) planSQLiteRebuild(bp *Blueprint, cmds []*command, t sqliteTable
 		}
 	}
 	stmts := []string{
-		"CREATE TABLE " + g.quote(tmp) + " (" + strings.Join(defs, ", ") + ")",
-		"INSERT INTO " + g.quote(tmp) + " (" + strings.Join(to, ", ") + ") SELECT " + strings.Join(from, ", ") + " FROM " + g.quote(table),
+		sqlCreate + sqlTable + g.quote(tmp) + listOpen + strings.Join(defs, sqltext.ListSeparator) + sqltext.CloseParen,
+		sqltext.InsertInto + g.quote(tmp) + listOpen + strings.Join(to, sqltext.ListSeparator) + sqltext.CloseParen + sqlSelect + strings.Join(from, sqltext.ListSeparator) + sqltext.From + g.quote(table),
 	}
 	if autoinc && t.autoinc {
 		stmts = append(stmts,
-			"DELETE FROM sqlite_sequence WHERE name = "+g.literal(tmp),
-			"INSERT INTO sqlite_sequence (name, seq) SELECT "+g.literal(tmp)+", seq FROM sqlite_sequence WHERE name = "+g.literal(table))
+			sqltext.ResetSQLiteSequence+g.literal(tmp),
+			sqliteSequenceInsert+g.literal(tmp)+sqliteSequenceCopy+g.literal(table))
 	}
-	stmts = append(stmts, "DROP TABLE "+g.quote(table))
-	rename := "ALTER TABLE " + g.quote(tmp) + " RENAME TO " + g.quote(table)
+	stmts = append(stmts, sqlDropTable+g.quote(table))
+	rename := sqltext.AlterTable + g.quote(tmp) + sqlRenameTo + g.quote(table)
 	if t.legacyAlter {
 		stmts = append(stmts, rename)
 	} else {
-		stmts = append(stmts, "PRAGMA legacy_alter_table = ON", rename, "PRAGMA legacy_alter_table = OFF")
+		stmts = append(stmts, sqliteLegacyAlterTable+sqltext.Equals+pragmaOn, rename, sqliteLegacyAlterTable+sqltext.Equals+pragmaOff)
 	}
 	for _, ix := range indexes {
 		stmts = append(stmts, ix.sql)
@@ -461,36 +506,47 @@ type sqliteCreate struct {
 	fkNames     map[string]string
 }
 
+const (
+	openParenByte     = '('
+	closeParenByte    = ')'
+	listSeparatorByte = ','
+	noQuote           = 0
+	topLevel          = 0
+	nextByte          = 1
+	identifierOpeners = string(sqltext.DoubleQuote) + string(sqltext.Backtick) + string(sqltext.OpenBracket)
+	nameTerminators   = sqltext.Space + tab + string(sqltext.Newline) + sqltext.OpenParen
+)
+
 func parseCreate(create string) sqliteCreate {
 	c := sqliteCreate{defs: map[string]string{}, fkNames: map[string]string{}}
-	open, end := strings.IndexByte(create, '('), strings.LastIndexByte(create, ')')
-	if open < 0 || end <= open {
+	open, end := strings.IndexByte(create, openParenByte), strings.LastIndexByte(create, closeParenByte)
+	if open == notFound || end <= open {
 		return c
 	}
-	for _, part := range splitTopLevel(create[open+1 : end]) {
+	for _, part := range splitTopLevel(create[open+nextByte : end]) {
 		part = strings.TrimSpace(part)
-		if part == "" {
+		if part == noValue {
 			continue
 		}
 		name, rest := splitName(part)
-		if strings.IndexByte("\"`[", part[0]) >= 0 {
+		if strings.IndexByte(identifierOpeners, part[firstByte]) != notFound {
 			c.defs[name] = part
 			continue
 		}
-		kind, constraint := strings.ToUpper(name), ""
-		if kind == "CONSTRAINT" {
+		kind, constraint := strings.ToUpper(name), noValue
+		if kind == keywordConstraint {
 			constraint, rest = splitName(rest)
 			name, rest = splitName(rest)
 			kind = strings.ToUpper(name)
 		}
 		switch kind {
-		case "PRIMARY":
-		case "FOREIGN":
-			if constraint != "" {
+		case keywordPrimary:
+		case keywordForeign:
+			if constraint != noValue {
 				_, cols := splitName(rest)
-				c.fkNames[strings.Join(identifierList(cols), ",")] = constraint
+				c.fkNames[strings.Join(identifierList(cols), columnSeparator)] = constraint
 			}
-		case "CHECK", "UNIQUE":
+		case keywordCheck, keywordUnique:
 			c.constraints = append(c.constraints, part)
 		default:
 			c.defs[name] = part
@@ -503,12 +559,12 @@ func parseCreate(create string) sqliteCreate {
 // with: ("a", "b") REFERENCES ... gives [a b].
 func identifierList(s string) []string {
 	s = strings.TrimSpace(s)
-	if !strings.HasPrefix(s, "(") {
+	if !strings.HasPrefix(s, sqltext.OpenParen) {
 		return nil
 	}
-	inner := s[1:]
+	inner := s[len(sqltext.OpenParen):]
 	eachTopLevel(inner, func(i int, c byte) bool {
-		if c == ')' {
+		if c == closeParenByte {
 			inner = inner[:i]
 			return false
 		}
@@ -525,11 +581,11 @@ func identifierList(s string) []string {
 // splitTopLevel splits on commas outside parentheses and quotes.
 func splitTopLevel(s string) []string {
 	var parts []string
-	start := 0
+	start := firstByte
 	eachTopLevel(s, func(i int, c byte) bool {
-		if c == ',' {
+		if c == listSeparatorByte {
 			parts = append(parts, s[start:i])
-			start = i + 1
+			start = i + nextByte
 		}
 		return true
 	})
@@ -540,24 +596,24 @@ func splitTopLevel(s string) []string {
 // parentheses (an unmatched closing parenthesis included) until fn
 // returns false.
 func eachTopLevel(s string, fn func(i int, c byte) bool) {
-	depth := 0
+	depth := topLevel
 	var quote byte
 	for i := range len(s) {
 		c := s[i]
 		switch {
-		case quote != 0:
+		case quote != noQuote:
 			if c == quote {
-				quote = 0
+				quote = noQuote
 			}
-		case c == '"' || c == '\'' || c == '`':
+		case c == sqltext.DoubleQuote || c == sqltext.SingleQuote || c == sqltext.Backtick:
 			quote = c
-		case c == '[':
-			quote = ']'
-		case c == '(':
+		case c == sqltext.OpenBracket:
+			quote = sqltext.CloseBracket
+		case c == openParenByte:
 			depth++
-		case c == ')' && depth > 0:
+		case c == closeParenByte && depth > topLevel:
 			depth--
-		case depth == 0 && !fn(i, c):
+		case depth == topLevel && !fn(i, c):
 			return
 		}
 	}
@@ -566,25 +622,25 @@ func eachTopLevel(s string, fn func(i int, c byte) bool) {
 // splitName returns the (unquoted) leading identifier of a definition and the rest.
 func splitName(def string) (name, rest string) {
 	def = strings.TrimSpace(def)
-	if def == "" {
-		return "", ""
+	if def == noValue {
+		return noValue, noValue
 	}
-	closer := map[byte]byte{'"': '"', '`': '`', '[': ']'}[def[0]]
-	if closer == 0 {
-		i := strings.IndexAny(def, " \t\n(")
-		if i < 0 {
-			return def, ""
+	closer := map[byte]byte{sqltext.DoubleQuote: sqltext.DoubleQuote, sqltext.Backtick: sqltext.Backtick, sqltext.OpenBracket: sqltext.CloseBracket}[def[firstByte]]
+	if closer == noQuote {
+		i := strings.IndexAny(def, nameTerminators)
+		if i == notFound {
+			return def, noValue
 		}
 		return def[:i], def[i:]
 	}
-	for i := 1; i < len(def); i++ {
+	for i := quoteLen; i < len(def); i++ {
 		if def[i] == closer {
-			if closer == '"' && i+1 < len(def) && def[i+1] == '"' {
+			if closer == sqltext.DoubleQuote && i+nextByte < len(def) && def[i+nextByte] == sqltext.DoubleQuote {
 				i++
 				continue
 			}
-			return strings.ReplaceAll(def[1:i], `""`, `"`), def[i+1:]
+			return strings.ReplaceAll(def[quoteLen:i], sqltext.EscapedDoubleQuote, string(sqltext.DoubleQuote)), def[i+nextByte:]
 		}
 	}
-	return def, ""
+	return def, noValue
 }

@@ -1,27 +1,64 @@
 package schema
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
+
+const (
+	uncountableNouns = "audio data equipment feedback information metadata money news rice series sheep species fish deer"
+	irregularNouns   = "person:people child:children man:men woman:women mouse:mice goose:geese tooth:teeth foot:feet ox:oxen " +
+		"alias:aliases cache:caches movie:movies cookie:cookies zombie:zombies pie:pies tie:ties quiz:quizzes"
+	latinUsNouns           = "status bus bonus campus virus census prospectus syllabus apparatus nexus"
+	irregularPairSeparator = ":"
+)
+
+const (
+	pluralS          = "s"
+	pluralEs         = "es"
+	pluralIes        = "ies"
+	singularY        = "y"
+	latinUsPlural    = "uses"
+	sibilantEndings  = "s x z ch sh"
+	esPluralEndings  = "sses xes zzes ches shes"
+	singularSEndings = "ss us is"
+	vowels           = "aeiou"
+	oneLetter        = 1
+)
 
 var (
-	uncountable = map[string]bool{
-		"audio": true, "data": true, "equipment": true, "feedback": true, "information": true,
-		"metadata": true, "money": true, "news": true, "rice": true, "series": true,
-		"sheep": true, "species": true, "fish": true, "deer": true,
-	}
-	irregularPlural = map[string]string{
-		"person": "people", "child": "children", "man": "men", "woman": "women",
-		"mouse": "mice", "goose": "geese", "tooth": "teeth", "foot": "feet", "ox": "oxen",
-		"alias": "aliases", "cache": "caches", "movie": "movies", "cookie": "cookies",
-		"zombie": "zombies", "pie": "pies", "tie": "ties", "quiz": "quizzes",
-	}
+	uncountable       = nounSet(uncountableNouns)
+	irregularPlural   = nounPairs(irregularNouns)
 	irregularSingular = invert(irregularPlural)
 	// latinUs lists -us nouns whose plural is -uses; other -uses words
 	// (houses, causes) are an -use noun plus s.
-	latinUs = map[string]bool{
-		"status": true, "bus": true, "bonus": true, "campus": true, "virus": true,
-		"census": true, "prospectus": true, "syllabus": true, "apparatus": true, "nexus": true,
-	}
+	latinUs = nounSet(latinUsNouns)
 )
+
+var (
+	sibilantSuffixes  = strings.Fields(sibilantEndings)
+	esPluralSuffixes  = strings.Fields(esPluralEndings)
+	singularSSuffixes = strings.Fields(singularSEndings)
+)
+
+func nounSet(nouns string) map[string]bool {
+	words := strings.Fields(nouns)
+	out := make(map[string]bool, len(words))
+	for _, w := range words {
+		out[w] = true
+	}
+	return out
+}
+
+func nounPairs(pairs string) map[string]string {
+	fields := strings.Fields(pairs)
+	out := make(map[string]string, len(fields))
+	for _, f := range fields {
+		one, many, _ := strings.Cut(f, irregularPairSeparator)
+		out[one] = many
+	}
+	return out
+}
 
 func invert(m map[string]string) map[string]string {
 	out := make(map[string]string, len(m))
@@ -31,11 +68,15 @@ func invert(m map[string]string) map[string]string {
 	return out
 }
 
+func hasAnySuffix(w string, suffixes []string) bool {
+	return slices.ContainsFunc(suffixes, func(s string) bool { return strings.HasSuffix(w, s) })
+}
+
 // lastWord splits a snake_case name into its prefix (with the trailing
 // underscore) and its last word, which inflection applies to.
 func lastWord(s string) (prefix, word string) {
-	i := strings.LastIndexByte(s, '_')
-	return s[:i+1], s[i+1:]
+	i := strings.LastIndex(s, nameSeparator) + len(nameSeparator)
+	return s[:i], s[i:]
 }
 
 // pluralize forms the plural of a snake_case noun, for table names
@@ -43,17 +84,16 @@ func lastWord(s string) (prefix, word string) {
 func pluralize(s string) string {
 	prefix, w := lastWord(s)
 	switch {
-	case w == "" || uncountable[w]:
+	case w == noName || uncountable[w]:
 		return s
-	case irregularPlural[w] != "":
+	case irregularPlural[w] != noName:
 		return prefix + irregularPlural[w]
-	case strings.HasSuffix(w, "y") && len(w) > 1 && !isVowel(w[len(w)-2]):
-		return prefix + w[:len(w)-1] + "ies"
-	case strings.HasSuffix(w, "s"), strings.HasSuffix(w, "x"), strings.HasSuffix(w, "z"),
-		strings.HasSuffix(w, "ch"), strings.HasSuffix(w, "sh"):
-		return prefix + w + "es"
+	case strings.HasSuffix(w, singularY) && len(w) > len(singularY) && !isVowel(w[len(w)-len(singularY)-oneLetter]):
+		return prefix + w[:len(w)-len(singularY)] + pluralIes
+	case hasAnySuffix(w, sibilantSuffixes):
+		return prefix + w + pluralEs
 	}
-	return prefix + w + "s"
+	return prefix + w + pluralS
 }
 
 // singular is the inverse of pluralize: categories -> category,
@@ -61,26 +101,25 @@ func pluralize(s string) string {
 func singular(s string) string {
 	prefix, w := lastWord(s)
 	switch {
-	case w == "" || uncountable[w]:
+	case w == noName || uncountable[w]:
 		return s
-	case irregularSingular[w] != "":
+	case irregularSingular[w] != noName:
 		return prefix + irregularSingular[w]
-	case strings.HasSuffix(w, "ies") && len(w) > 3 && !isVowel(w[len(w)-4]):
-		return prefix + w[:len(w)-3] + "y"
-	case strings.HasSuffix(w, "uses"):
-		if stem := w[:len(w)-2]; latinUs[stem] {
+	case strings.HasSuffix(w, pluralIes) && len(w) > len(pluralIes) && !isVowel(w[len(w)-len(pluralIes)-oneLetter]):
+		return prefix + w[:len(w)-len(pluralIes)] + singularY
+	case strings.HasSuffix(w, latinUsPlural):
+		if stem := w[:len(w)-len(pluralEs)]; latinUs[stem] {
 			return prefix + stem
 		}
-		return prefix + w[:len(w)-1]
-	case strings.HasSuffix(w, "sses"), strings.HasSuffix(w, "xes"), strings.HasSuffix(w, "zzes"),
-		strings.HasSuffix(w, "ches"), strings.HasSuffix(w, "shes"):
-		return prefix + w[:len(w)-2]
-	case strings.HasSuffix(w, "ss"), strings.HasSuffix(w, "us"), strings.HasSuffix(w, "is"):
+		return prefix + w[:len(w)-len(pluralS)]
+	case hasAnySuffix(w, esPluralSuffixes):
+		return prefix + w[:len(w)-len(pluralEs)]
+	case hasAnySuffix(w, singularSSuffixes):
 		return s
-	case strings.HasSuffix(w, "s"):
-		return prefix + w[:len(w)-1]
+	case strings.HasSuffix(w, pluralS):
+		return prefix + w[:len(w)-len(pluralS)]
 	}
 	return s
 }
 
-func isVowel(c byte) bool { return c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u' }
+func isVowel(c byte) bool { return strings.IndexByte(vowels, c) != notFound }

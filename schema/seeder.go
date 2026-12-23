@@ -63,16 +63,16 @@ func SeedOn(ctx context.Context, connection string, names ...string) ([]string, 
 	all := slices.Clone(seeders)
 	seedMu.Unlock()
 	selected := all
-	if len(names) > 0 {
+	if len(names) > emptyLen {
 		selected = nil
 		for _, name := range names {
 			i := slices.IndexFunc(all, func(s Seeder) bool { return s.Name == name })
-			if i < 0 {
+			if i == notFound {
 				available := make([]string, len(all))
 				for j, s := range all {
 					available[j] = s.Name
 				}
-				return nil, fmt.Errorf("schema: no seeder %q (registered: %s)", name, strings.Join(available, ", "))
+				return nil, fmt.Errorf(errFmtNoSeeder, name, strings.Join(available, proseListSeparator))
 			}
 			selected = append(selected, all[i])
 		}
@@ -88,7 +88,7 @@ func SeedOn(ctx context.Context, connection string, names ...string) ([]string, 
 			run = func(ctx context.Context) error { return orm.TransactionOn(ctx, connection, s.Run) }
 		}
 		if err := run(ctx); err != nil {
-			return ran, fmt.Errorf("schema: seeding %s: %w", s.Name, err)
+			return ran, fmt.Errorf(errFmtSeed, s.Name, err)
 		}
 		ran = append(ran, s.Name)
 	}
@@ -109,15 +109,25 @@ func SeedReportOn(ctx context.Context, out io.Writer, connection string, names .
 
 func seedReport(out io.Writer, ran []string, err error) error {
 	for _, n := range ran {
-		fmt.Fprintf(out, "%-12s %s\n", "Seeded", n)
+		fmt.Fprintf(out, reportFmtVerb, verbSeeded, n)
 	}
-	if len(ran) == 0 && err == nil {
-		fmt.Fprintln(out, "Nothing to seed.")
+	if len(ran) == emptyLen && err == nil {
+		fmt.Fprintln(out, msgNothingToSeed)
 	}
 	return err
 }
 
-var seederTmpl = template.Must(template.New("").Parse(`package {{.Package}}
+var seederTmpl = template.Must(template.New(anonymousTemplate).Parse(seederTemplate))
+
+const (
+	errFmtNoSeeder   = "schema: no seeder %q (registered: %s)"
+	errFmtSeed       = "schema: seeding %s: %w"
+	verbSeeded       = "Seeded"
+	msgNothingToSeed = "Nothing to seed."
+	seederFileSuffix = "_seeder"
+)
+
+const seederTemplate = `package {{.Package}}
 
 import (
 	"context"
@@ -133,23 +143,15 @@ func init() {
 		},
 	})
 }
-`))
+`
 
-// MakeSeeder writes a seeder skeleton (make:seeder) registering
-// {{.Name}}.
-func MakeSeeder(dir, pkg, name string) (string, error) {
-	if err := checkScaffold("seeder", name, seederNameRe, pkg); err != nil {
-		return "", err
-	}
-	data := map[string]any{"Package": pkg, "Name": name}
-	file := strings.ToLower(strings.ReplaceAll(name, "-", "_"))
-	if !strings.HasSuffix(file, "_seeder") {
-		file += "_seeder"
-	}
-	return writeNew(dir, file+".go", seederTmpl, data)
-}
+const (
+	modelKeyTag       = "`" + orm.ColumnTag + `:"` + orm.DefaultKey + `"` + "`"
+	modelCreatedAtTag = "`" + orm.ColumnTag + `:"` + orm.CreatedAtColumn + `"` + "`"
+	modelUpdatedAtTag = "`" + orm.ColumnTag + `:"` + orm.UpdatedAtColumn + `"` + "`"
+)
 
-var modelTmpl = template.Must(template.New("").Parse(`package {{.Package}}
+const modelTemplate = `package {{.Package}}
 
 import (
 	"time"
@@ -160,32 +162,54 @@ import (
 //orm:table {{.Table}}
 type {{.Name}} struct {
 	orm.Model
-	ID        int64     ` + "`db:\"id\"`" + `
-	CreatedAt time.Time ` + "`db:\"created_at\"`" + `
-	UpdatedAt time.Time ` + "`db:\"updated_at\"`" + `
+	ID        int64     ` + modelKeyTag + `
+	CreatedAt time.Time ` + modelCreatedAtTag + `
+	UpdatedAt time.Time ` + modelUpdatedAtTag + `
 }
-`))
+`
+
+const (
+	upperFirst = 'A'
+	upperLast  = 'Z'
+	lowerFirst = 'a'
+)
+
+// MakeSeeder writes a seeder skeleton (make:seeder) registering
+// {{.Name}}.
+func MakeSeeder(dir, pkg, name string) (string, error) {
+	if err := checkScaffold(scaffoldSeeder, name, seederNameRe, pkg); err != nil {
+		return noPath, err
+	}
+	data := map[string]any{tmplPackage: pkg, tmplName: name}
+	file := strings.ToLower(strings.ReplaceAll(name, altNameSeparator, nameSeparator))
+	if !strings.HasSuffix(file, seederFileSuffix) {
+		file += seederFileSuffix
+	}
+	return writeNew(dir, file+goFileExt, seederTmpl, data)
+}
+
+var modelTmpl = template.Must(template.New(anonymousTemplate).Parse(modelTemplate))
 
 // MakeModel writes a model skeleton (make:model) with an //orm:table
 // directive; go generate then produces the typed columns.
 func MakeModel(dir, pkg, name string) (string, error) {
-	if err := checkScaffold("model", name, modelNameRe, pkg); err != nil {
-		return "", err
+	if err := checkScaffold(scaffoldModel, name, modelNameRe, pkg); err != nil {
+		return noPath, err
 	}
 	table := pluralize(snake(name))
-	data := map[string]any{"Package": pkg, "Name": name, "Table": table}
-	return writeNew(dir, snake(name)+".go", modelTmpl, data)
+	data := map[string]any{tmplPackage: pkg, tmplName: name, tmplTable: table}
+	return writeNew(dir, snake(name)+goFileExt, modelTmpl, data)
 }
 
 // snake converts CamelCase to snake_case.
 func snake(s string) string {
 	var b strings.Builder
 	for i, r := range s {
-		if r >= 'A' && r <= 'Z' {
-			if i > 0 {
-				b.WriteByte('_')
+		if r >= upperFirst && r <= upperLast {
+			if i > firstItem {
+				b.WriteString(nameSeparator)
 			}
-			b.WriteRune(r + 'a' - 'A')
+			b.WriteRune(r + lowerFirst - upperFirst)
 			continue
 		}
 		b.WriteRune(r)

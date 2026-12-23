@@ -10,20 +10,68 @@ import (
 	"github.com/stubbedev/storm/orm"
 )
 
+const (
+	opAddColumn          = "add column "
+	opCreateCollection   = "create collection"
+	opDescribeCollection = "describe collection"
+	opDeclareFields      = "declare fields"
+	opCreateIndex        = "create index"
+)
+
+const (
+	reasonDocNoConstraint       = "documents have no such constraint"
+	reasonDocNoGeneratedKeys    = "documents have no generated integer keys; use a uuid, ulid or manual key"
+	reasonDocNoDefaults         = "documents have no column defaults; set the value in the model"
+	reasonDocNoGeneratedColumns = "documents have no generated columns"
+	reasonSetColumnsMySQL       = "set columns exist only on MySQL and MariaDB"
+	reasonDocNoSpatial          = "spatial indexes are not supported on document stores"
+	reasonDocNoForeignKeys      = "documents have no foreign keys"
+	reasonExpressionIndexesSQL  = "expression and partial indexes are SQL"
+	reasonNotVectorColumn       = " is not a vector column of this blueprint"
+)
+
+const (
+	errFmtNoDocSchema                   = "schema: document store %T on connection %q has no schema operations (orm.DocSchema)"
+	errFmtDocOperation                  = "schema: %s %s on %s: %w"
+	errFmtChangeWhileCreatingCollection = "schema: cannot change column %s while creating collection %s"
+	errFmtUnknownOpClass                = "schema: unknown vector operator class %q"
+	errFmtListCollections               = "schema: listing %s collections: %w"
+	errFmtRenameToDeclared              = "schema: cannot rename column %s to %s on collection %s: %s is already declared"
+	errFmtChangeUndeclared              = "schema: cannot change column %s on collection %s: it is not declared"
+	errFmtAddDeclared                   = "schema: cannot add column %s to collection %s: it is already declared"
+	errFmtDropMissingIndex              = "schema: cannot drop index %s on collection %s: no such index"
+	errFmtDropMissingCollection         = "schema: cannot drop collection %s on %s: it does not exist"
+)
+
+const (
+	logFmtCreateCollection = "create collection %s (%s)"
+	logFmtDropCollection   = "drop collection %s"
+	logFmtRenameCollection = "rename collection %s to %s"
+	logFmtDeclareFields    = "declare fields of %s: %s"
+	logFmtDropFields       = "drop fields %s from %s"
+	logFmtRenameField      = "rename field %s to %s in %s"
+	logFmtCreateIndex      = "create index %s on %s (%s)"
+	logFmtDropIndex        = "drop index %s on %s"
+)
+
+const (
+	wordSeparator = " "
+)
+
 // docStore resolves the builder's connection to a document store's schema
 // operations when it is one; SQL connections report false. In pretend mode
 // the store's changes are recorded instead of run.
 func (s *Builder) docStore(ctx context.Context) (orm.DocSchema, bool, error) {
 	c, err := orm.Connection(ctx, s.conn)
 	if err != nil {
-		return nil, false, fmt.Errorf("schema: resolving connection %q: %w", s.conn, err)
+		return nil, false, fmt.Errorf(errFmtResolveConnection, s.conn, err)
 	}
 	if c.Doc == nil {
 		return nil, false, nil
 	}
 	ds, ok := c.Doc.(orm.DocSchema)
 	if !ok {
-		return nil, false, fmt.Errorf("schema: document store %T on connection %q has no schema operations (orm.DocSchema)", c.Doc, s.conn)
+		return nil, false, fmt.Errorf(errFmtNoDocSchema, c.Doc, s.conn)
 	}
 	if s.pretend != nil {
 		return pretendDocs{ds, s.pretend}, true, nil
@@ -49,7 +97,7 @@ func docRefusal(ds orm.DocSchema, table, op string, err error) error {
 	if nt, ok := errors.AsType[*orm.ErrNotTranslatable](err); ok {
 		return &UnsupportedError{Engine: ds.Engine(), Table: table, Operation: op, Reason: nt.Reason}
 	}
-	return fmt.Errorf("schema: %s %s on %s: %w", op, table, ds.Engine(), err)
+	return fmt.Errorf(errFmtDocOperation, op, table, ds.Engine(), err)
 }
 
 func docUnsupported(ds orm.DocSchema, table, op, reason string) error {
@@ -67,7 +115,7 @@ func docCollection(ds orm.DocSchema, bp *Blueprint) (orm.Collection, error) {
 	c := orm.Collection{Name: bp.table}
 	for _, col := range bp.columns {
 		if col.Changed {
-			return orm.Collection{}, fmt.Errorf("schema: cannot change column %s while creating collection %s", col.Name, bp.table)
+			return orm.Collection{}, fmt.Errorf(errFmtChangeWhileCreatingCollection, col.Name, bp.table)
 		}
 		f, err := docField(ds, bp.table, col)
 		if err != nil {
@@ -90,7 +138,7 @@ func docCollection(ds orm.DocSchema, bp *Blueprint) (orm.Collection, error) {
 			}
 			c.Indexes = append(c.Indexes, idx)
 		default:
-			return orm.Collection{}, docUnsupported(ds, bp.table, cmd.kind.String(), "documents have no such constraint")
+			return orm.Collection{}, docUnsupported(ds, bp.table, cmd.kind.String(), reasonDocNoConstraint)
 		}
 	}
 	return c, nil
@@ -98,16 +146,16 @@ func docCollection(ds orm.DocSchema, bp *Blueprint) (orm.Collection, error) {
 
 // docField declares a column as a document field.
 func docField(ds orm.DocSchema, table string, col *Column) (orm.DocField, error) {
-	op := "add column " + col.Name
+	op := opAddColumn + col.Name
 	switch {
 	case col.IsAutoIncrement:
-		return orm.DocField{}, docUnsupported(ds, table, op, "documents have no generated integer keys; use a uuid, ulid or manual key")
+		return orm.DocField{}, docUnsupported(ds, table, op, reasonDocNoGeneratedKeys)
 	case col.HasDefault || col.OnUpdateNow:
-		return orm.DocField{}, docUnsupported(ds, table, op, "documents have no column defaults; set the value in the model")
-	case col.StoredExpr != "" || col.VirtualExpr != "" || col.Identity != "":
-		return orm.DocField{}, docUnsupported(ds, table, op, "documents have no generated columns")
+		return orm.DocField{}, docUnsupported(ds, table, op, reasonDocNoDefaults)
+	case col.StoredExpr != noName || col.VirtualExpr != noName || col.Identity != noName:
+		return orm.DocField{}, docUnsupported(ds, table, op, reasonDocNoGeneratedColumns)
 	case col.Type == TypeSet:
-		return orm.DocField{}, docUnsupported(ds, table, op, "set columns exist only on MySQL and MariaDB")
+		return orm.DocField{}, docUnsupported(ds, table, op, reasonSetColumnsMySQL)
 	}
 	return orm.DocField{Name: col.Name, Kind: docKind(col.Type), Nullable: col.IsNullable, Unsigned: col.IsUnsigned, Allowed: col.Allowed}, nil
 }
@@ -138,12 +186,12 @@ func docKind(t string) orm.FieldKind {
 func docIndex(ds orm.DocSchema, table string, cmd *command, fields []orm.DocField) (orm.DocIndex, error) {
 	switch cmd.kind {
 	case cmdSpatial:
-		return orm.DocIndex{}, docUnsupported(ds, table, cmd.kind.String(), "spatial indexes are not supported on document stores")
+		return orm.DocIndex{}, docUnsupported(ds, table, cmd.kind.String(), reasonDocNoSpatial)
 	case cmdForeign:
-		return orm.DocIndex{}, docUnsupported(ds, table, cmd.kind.String(), "documents have no foreign keys")
+		return orm.DocIndex{}, docUnsupported(ds, table, cmd.kind.String(), reasonDocNoForeignKeys)
 	}
-	if cmd.index.Expression != "" || cmd.index.Predicate != "" {
-		return orm.DocIndex{}, docUnsupported(ds, table, cmd.kind.String(), "expression and partial indexes are SQL")
+	if cmd.index.Expression != noName || cmd.index.Predicate != noName {
+		return orm.DocIndex{}, docUnsupported(ds, table, cmd.kind.String(), reasonExpressionIndexesSQL)
 	}
 	idx := orm.DocIndex{
 		Name:    cmd.index.IndexName,
@@ -153,7 +201,7 @@ func docIndex(ds orm.DocSchema, table string, cmd *command, fields []orm.DocFiel
 	}
 	for _, name := range cmd.columns {
 		f := orm.DocField{Name: name}
-		if i := slices.IndexFunc(fields, func(f orm.DocField) bool { return f.Name == name }); i >= 0 {
+		if i := slices.IndexFunc(fields, func(f orm.DocField) bool { return f.Name == name }); i != notFound {
 			f = fields[i]
 		}
 		idx.Fields = append(idx.Fields, f)
@@ -164,13 +212,13 @@ func docIndex(ds orm.DocSchema, table string, cmd *command, fields []orm.DocFiel
 // docVector reads the collection vector off an HNSW index: the indexed
 // vector column's size and the index's metric.
 func docVector(ds orm.DocSchema, bp *Blueprint, cmd *command) (*orm.DocVector, error) {
-	i := slices.IndexFunc(bp.columns, func(c *Column) bool { return c.Name == cmd.columns[0] })
-	if i < 0 || bp.columns[i].Type != TypeVector {
-		return nil, docUnsupported(ds, bp.table, cmd.kind.String(), cmd.columns[0]+" is not a vector column of this blueprint")
+	i := slices.IndexFunc(bp.columns, func(c *Column) bool { return c.Name == cmd.columns[firstItem] })
+	if i == notFound || bp.columns[i].Type != TypeVector {
+		return nil, docUnsupported(ds, bp.table, cmd.kind.String(), cmd.columns[firstItem]+reasonNotVectorColumn)
 	}
 	metric, ok := metricOfOpClass(cmd.index.VectorOp)
 	if !ok {
-		return nil, fmt.Errorf("schema: unknown vector operator class %q", cmd.index.VectorOp)
+		return nil, fmt.Errorf(errFmtUnknownOpClass, cmd.index.VectorOp)
 	}
 	return &orm.DocVector{Field: bp.columns[i].Name, Size: bp.columns[i].Length, Metric: metric}, nil
 }
@@ -181,7 +229,8 @@ func metricOfOpClass(op string) (orm.VectorMetric, bool) {
 			return m, true
 		}
 	}
-	return 0, false
+	var unknown orm.VectorMetric
+	return unknown, false
 }
 
 func (s *Builder) docCreate(ctx context.Context, ds orm.DocSchema, bp *Blueprint) error {
@@ -195,7 +244,7 @@ func (s *Builder) docCreate(ctx context.Context, ds orm.DocSchema, bp *Blueprint
 			return err
 		}
 	}
-	return docRefusal(ds, bp.table, "create collection", ds.CreateCollection(ctx, c))
+	return docRefusal(ds, bp.table, opCreateCollection, ds.CreateCollection(ctx, c))
 }
 
 func docHas(ctx context.Context, ds orm.DocSchema, name string) (bool, error) {
@@ -206,7 +255,7 @@ func docHas(ctx context.Context, ds orm.DocSchema, name string) (bool, error) {
 func docCollections(ctx context.Context, ds orm.DocSchema) ([]string, error) {
 	names, err := ds.Collections(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("schema: listing %s collections: %w", ds.Engine(), err)
+		return nil, fmt.Errorf(errFmtListCollections, ds.Engine(), err)
 	}
 	return names, nil
 }
@@ -222,7 +271,7 @@ func (s *Builder) docAlter(ctx context.Context, ds orm.DocSchema, bp *Blueprint)
 	}
 	current, err := ds.DescribeCollection(ctx, bp.table)
 	if err != nil {
-		return docRefusal(ds, bp.table, "describe collection", err)
+		return docRefusal(ds, bp.table, opDescribeCollection, err)
 	}
 	plan, err := planDocAlter(ds, bp, current)
 	if err != nil {
@@ -240,7 +289,7 @@ func (s *Builder) docAlter(ctx context.Context, ds orm.DocSchema, bp *Blueprint)
 	}
 	if !slices.EqualFunc(plan.fields, current.Fields, docFieldEqual) {
 		if err := ds.SetFields(ctx, bp.table, plan.fields); err != nil {
-			return docRefusal(ds, bp.table, "declare fields", err)
+			return docRefusal(ds, bp.table, opDeclareFields, err)
 		}
 	}
 	for _, idx := range plan.dropIndexes {
@@ -250,7 +299,7 @@ func (s *Builder) docAlter(ctx context.Context, ds orm.DocSchema, bp *Blueprint)
 	}
 	for _, idx := range plan.createIndexes {
 		if err := ds.CreateIndex(ctx, bp.table, idx); err != nil {
-			return docRefusal(ds, bp.table, "create index", err)
+			return docRefusal(ds, bp.table, opCreateIndex, err)
 		}
 	}
 	return nil
@@ -272,10 +321,10 @@ func planDocAlter(ds orm.DocSchema, bp *Blueprint, current orm.Collection) (docA
 	for _, cmd := range bp.commands {
 		switch cmd.kind {
 		case cmdRenameColumn:
-			if at(cmd.to) >= 0 {
-				return plan, fmt.Errorf("schema: cannot rename column %s to %s on collection %s: %s is already declared", cmd.from, cmd.to, bp.table, cmd.to)
+			if at(cmd.to) != notFound {
+				return plan, fmt.Errorf(errFmtRenameToDeclared, cmd.from, cmd.to, bp.table, cmd.to)
 			}
-			if i := at(cmd.from); i >= 0 {
+			if i := at(cmd.from); i != notFound {
 				fields[i].Name = cmd.to
 			}
 			plan.renames = append(plan.renames, cmd)
@@ -290,12 +339,12 @@ func planDocAlter(ds orm.DocSchema, bp *Blueprint, current orm.Collection) (docA
 			return plan, err
 		}
 		switch i := at(col.Name); {
-		case col.Changed && i < 0:
-			return plan, fmt.Errorf("schema: cannot change column %s on collection %s: it is not declared", col.Name, bp.table)
+		case col.Changed && i == notFound:
+			return plan, fmt.Errorf(errFmtChangeUndeclared, col.Name, bp.table)
 		case col.Changed:
 			fields[i] = f
-		case i >= 0:
-			return plan, fmt.Errorf("schema: cannot add column %s to collection %s: it is already declared", col.Name, bp.table)
+		case i != notFound:
+			return plan, fmt.Errorf(errFmtAddDeclared, col.Name, bp.table)
 		default:
 			fields = append(fields, f)
 		}
@@ -307,7 +356,7 @@ func planDocAlter(ds orm.DocSchema, bp *Blueprint, current orm.Collection) (docA
 		case cmd.kind == cmdDropIndex:
 			idx, ok := docFindIndex(current.Indexes, bp.table, cmd.index)
 			if !ok {
-				return plan, fmt.Errorf("schema: cannot drop index %s on collection %s: no such index", cmd.index.IndexName, bp.table)
+				return plan, fmt.Errorf(errFmtDropMissingIndex, cmd.index.IndexName, bp.table)
 			}
 			plan.dropIndexes = append(plan.dropIndexes, idx)
 		case cmd.kind == cmdPrimary || cmd.kind.createsIndex():
@@ -317,7 +366,7 @@ func planDocAlter(ds orm.DocSchema, bp *Blueprint, current orm.Collection) (docA
 			}
 			plan.createIndexes = append(plan.createIndexes, idx)
 		default:
-			return plan, docUnsupported(ds, bp.table, cmd.kind.String(), "documents have no such constraint")
+			return plan, docUnsupported(ds, bp.table, cmd.kind.String(), reasonDocNoConstraint)
 		}
 	}
 	return plan, nil
@@ -331,7 +380,7 @@ func docFieldEqual(a, b orm.DocField) bool {
 // store names indexes by field, as Qdrant does — by the Laravel-style name
 // the blueprint would have given an index of that kind on its fields.
 func docFindIndex(idxs []orm.DocIndex, table string, want *Index) (orm.DocIndex, bool) {
-	if i := slices.IndexFunc(idxs, func(idx orm.DocIndex) bool { return idx.Name == want.IndexName }); i >= 0 {
+	if i := slices.IndexFunc(idxs, func(idx orm.DocIndex) bool { return idx.Name == want.IndexName }); i != notFound {
 		return idxs[i], true
 	}
 	for _, idx := range idxs {
@@ -364,16 +413,16 @@ func (s *Builder) docDrop(ctx context.Context, ds orm.DocSchema, table string, i
 			return err
 		}
 		if !exists {
-			return fmt.Errorf("schema: cannot drop collection %s on %s: it does not exist", table, ds.Engine())
+			return fmt.Errorf(errFmtDropMissingCollection, table, ds.Engine())
 		}
 	}
-	return docRefusal(ds, table, "drop collection", ds.DropCollection(ctx, table))
+	return docRefusal(ds, table, opDropCollection, ds.DropCollection(ctx, table))
 }
 
 func (s *Builder) docColumns(ctx context.Context, ds orm.DocSchema, table string) ([]ColumnInfo, error) {
 	c, err := ds.DescribeCollection(ctx, table)
 	if err != nil {
-		return nil, docRefusal(ds, table, "describe collection", err)
+		return nil, docRefusal(ds, table, opDescribeCollection, err)
 	}
 	cols := make([]ColumnInfo, len(c.Fields))
 	for i, f := range c.Fields {
@@ -385,7 +434,7 @@ func (s *Builder) docColumns(ctx context.Context, ds orm.DocSchema, table string
 func (s *Builder) docIndexes(ctx context.Context, ds orm.DocSchema, table string) ([]IndexInfo, error) {
 	c, err := ds.DescribeCollection(ctx, table)
 	if err != nil {
-		return nil, docRefusal(ds, table, "describe collection", err)
+		return nil, docRefusal(ds, table, opDescribeCollection, err)
 	}
 	idxs := make([]IndexInfo, len(c.Indexes))
 	for i, idx := range c.Indexes {
@@ -419,17 +468,17 @@ func (p pretendDocs) DescribeCollection(ctx context.Context, name string) (orm.C
 func (p pretendDocs) CreateCollection(_ context.Context, c orm.Collection) error {
 	fields := make([]string, len(c.Fields))
 	for i, f := range c.Fields {
-		fields[i] = f.Name + " " + f.Kind.String()
+		fields[i] = f.Name + wordSeparator + f.Kind.String()
 	}
-	return p.record("create collection %s (%s)", c.Name, strings.Join(fields, ", "))
+	return p.record(logFmtCreateCollection, c.Name, strings.Join(fields, proseListSeparator))
 }
 
 func (p pretendDocs) DropCollection(_ context.Context, name string) error {
-	return p.record("drop collection %s", name)
+	return p.record(logFmtDropCollection, name)
 }
 
 func (p pretendDocs) RenameCollection(_ context.Context, from, to string) error {
-	return p.record("rename collection %s to %s", from, to)
+	return p.record(logFmtRenameCollection, from, to)
 }
 
 func (p pretendDocs) SetFields(_ context.Context, collection string, fields []orm.DocField) error {
@@ -437,21 +486,21 @@ func (p pretendDocs) SetFields(_ context.Context, collection string, fields []or
 	for i, f := range fields {
 		names[i] = f.Name
 	}
-	return p.record("declare fields of %s: %s", collection, strings.Join(names, ", "))
+	return p.record(logFmtDeclareFields, collection, strings.Join(names, proseListSeparator))
 }
 
 func (p pretendDocs) DropFields(_ context.Context, collection string, fields []string) error {
-	return p.record("drop fields %s from %s", strings.Join(fields, ", "), collection)
+	return p.record(logFmtDropFields, strings.Join(fields, proseListSeparator), collection)
 }
 
 func (p pretendDocs) RenameField(_ context.Context, collection, from, to string) error {
-	return p.record("rename field %s to %s in %s", from, to, collection)
+	return p.record(logFmtRenameField, from, to, collection)
 }
 
 func (p pretendDocs) CreateIndex(_ context.Context, collection string, idx orm.DocIndex) error {
-	return p.record("create index %s on %s (%s)", idx.Name, collection, strings.Join(idx.FieldNames(), ", "))
+	return p.record(logFmtCreateIndex, idx.Name, collection, strings.Join(idx.FieldNames(), proseListSeparator))
 }
 
 func (p pretendDocs) DropIndex(_ context.Context, collection string, idx orm.DocIndex) error {
-	return p.record("drop index %s on %s", idx.Name, collection)
+	return p.record(logFmtDropIndex, idx.Name, collection)
 }

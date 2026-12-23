@@ -6,9 +6,21 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/stubbedev/storm/internal/sqltext"
 )
 
-var settingName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+const settingNameExpr = `^[A-Za-z_][A-Za-z0-9_]*$`
+
+var settingName = regexp.MustCompile(settingNameExpr)
+
+const (
+	duckdbUnsignedPrefix = "u"
+	duckdbReal           = "real"
+	duckdbTimeTz         = "timetz"
+	duckdbTimestampTz    = "timestamptz"
+	reasonSetDuckDB      = "SET is a MySQL type; use Enum or a list column"
+)
 
 // duckdbType maps blueprint types to DuckDB's SQL. DuckDB is
 // Postgres-flavoured: same INTEGER/BIGINT/VARCHAR/TIMESTAMP vocabulary, but
@@ -18,65 +30,93 @@ func (g grammar) duckdbType(c *Column) (string, error) {
 	n := strconv.Itoa
 	switch c.Type {
 	case TypeString:
-		return "varchar(" + n(c.Length) + ")", nil
+		return sqlCall(sqlVarchar, n(c.Length)), nil
 	case TypeChar:
-		return "char(" + n(c.Length) + ")", nil
+		return sqlCall(sqlChar, n(c.Length)), nil
 	case TypeTinyText, TypeText, TypeMediumText, TypeLongText:
-		return "text", nil
+		return sqlText, nil
 	case TypeTinyInteger, TypeSmallInteger, TypeMediumInteger, TypeInteger, TypeBigInteger:
-		unsigned := map[bool]string{true: "u", false: ""}[c.IsUnsigned]
+		unsigned := map[bool]string{true: duckdbUnsignedPrefix, false: noSQL}[c.IsUnsigned]
 		return unsigned + map[string]string{
-			TypeTinyInteger: "tinyint", TypeSmallInteger: "smallint", TypeMediumInteger: "integer",
-			TypeInteger: "integer", TypeBigInteger: "bigint",
+			TypeTinyInteger: sqlTinyint, TypeSmallInteger: sqlSmallint, TypeMediumInteger: sqlInteger,
+			TypeInteger: sqlInteger, TypeBigInteger: sqlBigint,
 		}[c.Type], nil
 	case TypeBoolean:
-		return "boolean", nil
+		return sqlBoolean, nil
 	case TypeDecimal:
-		return "decimal(" + n(c.Precision) + ", " + n(c.Scale) + ")", nil
+		return sqlCall(sqlDecimal, n(c.Precision), n(c.Scale)), nil
 	case TypeFloat:
-		return floatType(c, "real", "double"), nil
+		return floatType(c, duckdbReal, sqlDouble), nil
 	case TypeDouble:
-		return "double", nil
+		return sqlDouble, nil
 	case TypeDate:
-		return "date", nil
+		return sqlDate, nil
 	case TypeTime:
-		return "time", nil
+		return sqlTime, nil
 	case TypeTimeTz:
-		return "timetz", nil
+		return duckdbTimeTz, nil
 	case TypeDateTime, TypeTimestamp:
-		return "timestamp", nil
+		return sqlTimestamp, nil
 	case TypeDateTimeTz, TypeTimestampTz:
-		return "timestamptz", nil
+		return duckdbTimestampTz, nil
 	case TypeYear:
-		return "integer", nil
+		return sqlInteger, nil
 	case TypeJSON, TypeJSONB:
-		return "json", nil
+		return sqlJSON, nil
 	case TypeBinary:
-		return "blob", nil
+		return sqlBlob, nil
 	case TypeUUID:
-		return "uuid", nil
+		return sqlUUID, nil
 	case TypeULID, TypeIPAddress, TypeMACAddress:
-		return "varchar(255)", nil
+		return sqlDefaultVarchar, nil
 	case TypeEnum:
-		return "enum(" + g.literals(c.Allowed) + ")", nil
+		return sqlCall(sqlEnum, g.literals(c.Allowed)), nil
 	case TypeSet:
-		return "", g.unsupported(c.bp.table, "create set column "+c.Name, "SET is a MySQL type; use Enum or a list column")
+		return noSQL, g.unsupported(c.bp.table, opCreateSetColumn+c.Name, reasonSetDuckDB)
 	case TypeGeometry, TypeGeography:
-		return "geometry", nil
+		return sqlGeometry, nil
 	case TypeVector:
-		return "float[" + n(c.Length) + "]", nil
+		return sqlFloat + string(sqltext.OpenBracket) + n(c.Length) + string(sqltext.CloseBracket), nil
 	}
-	return "", g.unknownType(c)
+	return noSQL, g.unknownType(c)
 }
+
+const singlePrecisionMaxBits = 24
 
 // floatType picks single precision for Float(n) with n <= 24, as SQL's
 // FLOAT(p) does.
 func floatType(c *Column, single, double string) string {
-	if c.Precision > 0 && c.Precision <= 24 {
+	if c.Precision > noPrecision && c.Precision <= singlePrecisionMaxBits {
 		return single
 	}
 	return double
 }
+
+const (
+	clickhouseUnsignedPrefix  = "U"
+	clickhouseString          = "String"
+	clickhouseFixedString     = "FixedString"
+	clickhouseInt8            = "Int8"
+	clickhouseInt16           = "Int16"
+	clickhouseInt32           = "Int32"
+	clickhouseInt64           = "Int64"
+	clickhouseBool            = "Bool"
+	clickhouseDecimal         = "Decimal"
+	clickhouseFloat32         = "Float32"
+	clickhouseFloat64         = "Float64"
+	clickhouseDate            = "Date"
+	clickhouseDateTime        = "DateTime"
+	clickhouseDateTime64      = "DateTime64"
+	clickhouseIPv6            = "IPv6"
+	clickhouseArray           = "Array"
+	clickhouseNullable        = "Nullable"
+	opCreateAutoIncrementing  = "create auto-incrementing column "
+	opCreateNullableVector    = "create nullable vector column "
+	reasonClickHouseKeysOpen  = "ClickHouse does not generate integer keys; use a uuid, ulid or manual key, e.g. UnsignedBigInteger(\""
+	reasonClickHouseKeysClose = "\").Primary()"
+	reasonSetClickHouse       = "SET is a MySQL type; use Enum or Array(String)"
+	reasonClickHouseArrays    = "ClickHouse arrays cannot be Nullable"
+)
 
 // clickhouseType maps blueprint types to ClickHouse. Nullable columns wrap
 // the type in Nullable(); ClickHouse generates no keys, so auto-increment
@@ -84,110 +124,128 @@ func floatType(c *Column, single, double string) string {
 func (g grammar) clickhouseType(c *Column) (string, error) {
 	table := c.bp.table
 	if c.IsAutoIncrement {
-		return "", g.unsupported(table, "create auto-incrementing column "+c.Name,
-			"ClickHouse does not generate integer keys; use a uuid, ulid or manual key, e.g. UnsignedBigInteger(\""+c.Name+"\").Primary()")
+		return noSQL, g.unsupported(table, opCreateAutoIncrementing+c.Name, reasonClickHouseKeysOpen+c.Name+reasonClickHouseKeysClose)
 	}
 	n := strconv.Itoa
-	unsigned := map[bool]string{true: "U", false: ""}[c.IsUnsigned]
+	unsigned := map[bool]string{true: clickhouseUnsignedPrefix, false: noSQL}[c.IsUnsigned]
 	var t string
 	switch c.Type {
 	case TypeString, TypeTinyText, TypeText, TypeMediumText, TypeLongText:
-		t = "String"
+		t = clickhouseString
 	case TypeChar:
-		t = "FixedString(" + n(c.Length) + ")"
+		t = sqlCall(clickhouseFixedString, n(c.Length))
 	case TypeTinyInteger:
-		t = unsigned + "Int8"
+		t = unsigned + clickhouseInt8
 	case TypeSmallInteger, TypeYear:
-		t = unsigned + "Int16"
+		t = unsigned + clickhouseInt16
 	case TypeMediumInteger, TypeInteger:
-		t = unsigned + "Int32"
+		t = unsigned + clickhouseInt32
 	case TypeBigInteger:
-		t = unsigned + "Int64"
+		t = unsigned + clickhouseInt64
 	case TypeBoolean:
-		t = "Bool"
+		t = clickhouseBool
 	case TypeDecimal:
-		t = "Decimal(" + n(c.Precision) + ", " + n(c.Scale) + ")"
+		t = sqlCall(clickhouseDecimal, n(c.Precision), n(c.Scale))
 	case TypeFloat:
-		t = floatType(c, "Float32", "Float64")
+		t = floatType(c, clickhouseFloat32, clickhouseFloat64)
 	case TypeDouble:
-		t = "Float64"
+		t = clickhouseFloat64
 	case TypeDate:
-		t = "Date"
+		t = clickhouseDate
 	case TypeTime, TypeTimeTz:
-		t = "String"
+		t = clickhouseString
 	case TypeDateTime, TypeDateTimeTz:
-		t = "DateTime"
-		if c.Precision > 0 {
-			t = "DateTime64(" + n(c.Precision) + ")"
+		t = clickhouseDateTime
+		if c.Precision > noPrecision {
+			t = sqlCall(clickhouseDateTime64, n(c.Precision))
 		}
 	case TypeTimestamp, TypeTimestampTz:
-		t = "DateTime64(" + n(cmp.Or(c.Precision, 3)) + ")"
+		t = sqlCall(clickhouseDateTime64, n(cmp.Or(c.Precision, clickhouseDefaultPrecision)))
 	case TypeJSON, TypeJSONB, TypeBinary, TypeUUID, TypeULID, TypeMACAddress, TypeGeometry, TypeGeography:
-		t = "String"
+		t = clickhouseString
 	case TypeIPAddress:
-		t = "IPv6"
+		t = clickhouseIPv6
 	case TypeEnum:
 		enum, err := g.clickhouseEnum(c)
 		if err != nil {
-			return "", err
+			return noSQL, err
 		}
 		t = enum
 	case TypeSet:
-		return "", g.unsupported(table, "create set column "+c.Name, "SET is a MySQL type; use Enum or Array(String)")
+		return noSQL, g.unsupported(table, opCreateSetColumn+c.Name, reasonSetClickHouse)
 	case TypeVector:
 		if c.IsNullable {
-			return "", g.unsupported(table, "create nullable vector column "+c.Name, "ClickHouse arrays cannot be Nullable")
+			return noSQL, g.unsupported(table, opCreateNullableVector+c.Name, reasonClickHouseArrays)
 		}
-		return "Array(Float64)", nil
+		return sqlCall(clickhouseArray, clickhouseFloat64), nil
 	default:
-		return "", g.unknownType(c)
+		return noSQL, g.unknownType(c)
 	}
 	if c.IsNullable {
-		return "Nullable(" + t + ")", nil
+		return sqlCall(clickhouseNullable, t), nil
 	}
 	return t, nil
 }
 
+const (
+	clickhouseEnum8       = "Enum8"
+	clickhouseEnum16      = "Enum16"
+	enum8MaxValues        = 127
+	enum16MaxValues       = 32767
+	enumFirstValue        = 1
+	opCreateEnumColumn    = "create enum column "
+	opValues              = " values"
+	reasonEnum16MaxValues = "Enum16 holds at most 32767 values"
+)
+
 func (g grammar) clickhouseEnum(c *Column) (string, error) {
-	kind := "Enum8"
+	kind := clickhouseEnum8
 	switch {
-	case len(c.Allowed) > 32767:
-		return "", g.unsupported(c.bp.table, "create enum column "+c.Name+" with "+strconv.Itoa(len(c.Allowed))+" values", "Enum16 holds at most 32767 values")
-	case len(c.Allowed) > 127:
-		kind = "Enum16"
+	case len(c.Allowed) > enum16MaxValues:
+		return noSQL, g.unsupported(c.bp.table, opCreateEnumColumn+c.Name+opWith+sqltext.Space+strconv.Itoa(len(c.Allowed))+opValues, reasonEnum16MaxValues)
+	case len(c.Allowed) > enum8MaxValues:
+		kind = clickhouseEnum16
 	}
 	vals := make([]string, len(c.Allowed))
 	for i, v := range c.Allowed {
-		vals[i] = g.literal(v) + " = " + strconv.Itoa(i+1)
+		vals[i] = g.literal(v) + sqltext.Equals + strconv.Itoa(i+enumFirstValue)
 	}
-	return kind + "(" + strings.Join(vals, ", ") + ")", nil
+	return sqlCall(kind, vals...), nil
 }
+
+const (
+	clickhouseMaterialized      = " MATERIALIZED "
+	clickhouseAlias             = " ALIAS "
+	opSetColumnCharsetCollation = "set the character set or collation of column "
+	reasonClickHouseCollation   = "ClickHouse strings are bytes without collation"
+	reasonClickHouseNoKeys      = "ClickHouse does not generate keys"
+)
 
 func (g grammar) clickhouseColumn(c *Column) (string, error) {
 	table := c.bp.table
 	switch {
-	case c.CharsetName != "" || c.CollationName != "":
-		return "", g.unsupported(table, "set the character set or collation of column "+c.Name, "ClickHouse strings are bytes without collation")
+	case c.CharsetName != noValue || c.CollationName != noValue:
+		return noSQL, g.unsupported(table, opSetColumnCharsetCollation+c.Name, reasonClickHouseCollation)
 	case c.OnUpdateNow:
-		return "", g.unsupported(table, "update column "+c.Name+" on every write", "ON UPDATE CURRENT_TIMESTAMP is a MySQL feature")
-	case c.Identity != "":
-		return "", g.unsupported(table, "make column "+c.Name+" an identity column", "ClickHouse does not generate keys")
+		return noSQL, g.unsupported(table, opUpdateColumn+c.Name+opOnEveryWrite, reasonOnUpdateMySQL)
+	case c.Identity != noValue:
+		return noSQL, g.unsupported(table, opMakeColumn+c.Name+opIdentityColumn, reasonClickHouseNoKeys)
 	}
 	typ, err := g.typeOf(c)
 	if err != nil {
-		return "", err
+		return noSQL, err
 	}
-	s := g.quote(c.Name) + " " + typ
+	s := g.quote(c.Name) + sqltext.Space + typ
 	switch {
-	case c.StoredExpr != "":
-		s += " MATERIALIZED " + c.StoredExpr
-	case c.VirtualExpr != "":
-		s += " ALIAS " + c.VirtualExpr
+	case c.StoredExpr != noValue:
+		s += clickhouseMaterialized + c.StoredExpr
+	case c.VirtualExpr != noValue:
+		s += clickhouseAlias + c.VirtualExpr
 	case c.HasDefault:
-		s += " DEFAULT " + g.defaultValue(c)
+		s += sqlDefault + g.defaultValue(c)
 	}
-	if c.CommentText != "" {
-		s += " COMMENT " + g.literal(c.CommentText)
+	if c.CommentText != noValue {
+		s += sqlComment + g.literal(c.CommentText)
 	}
 	return s, nil
 }
@@ -196,83 +254,111 @@ func (g grammar) clickhouseColumn(c *Column) (string, error) {
 // bloom_filter index, which serves the equality lookups an index is
 // declared for (Morphs' type and id included); Algorithm picks another
 // TYPE such as minmax or set(100).
+const (
+	clickhouseBloomFilter       = "bloom_filter"
+	clickhouseGranularity       = " GRANULARITY 1"
+	singleColumn                = 1
+	reasonClickHouseUnique      = "ClickHouse has no unique constraints; ReplacingMergeTree deduplicates by sorting key"
+	reasonClickHouseSkipIndexes = "ClickHouse has data skipping indexes only; use Index(...).Algorithm(\"tokenbf_v1(...)\") or similar"
+)
+
 func (g grammar) clickhouseIndex(table string, cmd *command) (string, error) {
-	op := cmd.kind.String() + " " + cmd.index.IndexName
+	op := cmd.kind.String() + sqltext.Space + cmd.index.IndexName
 	switch cmd.kind {
 	case cmdIndex:
 	case cmdUnique:
-		return "", g.unsupported(table, op, "ClickHouse has no unique constraints; ReplacingMergeTree deduplicates by sorting key")
+		return noSQL, g.unsupported(table, op, reasonClickHouseUnique)
 	default:
-		return "", g.unsupported(table, op, "ClickHouse has data skipping indexes only; use Index(...).Algorithm(\"tokenbf_v1(...)\") or similar")
+		return noSQL, g.unsupported(table, op, reasonClickHouseSkipIndexes)
 	}
 	expr := g.list(cmd.columns)
 	switch {
-	case cmd.index.Expression != "":
+	case cmd.index.Expression != noValue:
 		expr = cmd.index.Expression
-	case len(cmd.columns) > 1:
-		expr = "(" + expr + ")"
+	case len(cmd.columns) > singleColumn:
+		expr = sqltext.OpenParen + expr + sqltext.CloseParen
 	}
-	return "INDEX " + g.quote(cmd.index.IndexName) + " " + expr + " TYPE " + cmp.Or(cmd.index.Algo, "bloom_filter") + " GRANULARITY 1", nil
+	return sqlIndex + g.quote(cmd.index.IndexName) + sqltext.Space + expr + sqlType + cmp.Or(cmd.index.Algo, clickhouseBloomFilter) + clickhouseGranularity, nil
 }
 
 func (g grammar) clickhouseKey(columns []string) string {
-	if len(columns) == 1 {
-		return g.quote(columns[0])
+	if len(columns) == singleColumn {
+		return g.quote(columns[firstColumn])
 	}
-	return "(" + g.list(columns) + ")"
+	return sqltext.OpenParen + g.list(columns) + sqltext.CloseParen
 }
+
+const (
+	clickhouseMergeTree      = "MergeTree"
+	clickhouseTuple          = "tuple()"
+	clickhousePartitionBy    = " PARTITION BY "
+	clickhouseTTL            = " TTL "
+	clickhouseSettings       = " SETTINGS "
+	opDeclareKeys            = "declare a primary key, sorting key, partition key or TTL"
+	opEngine                 = "engine "
+	opNotMergeTree           = " is not a MergeTree engine"
+	opDeclareUnsorted        = "declare Unsorted() together with a sorting or primary key"
+	opUsePrimaryKey          = "use primary key ("
+	opWithSortingKey         = ") with sorting key ("
+	opCreateA                = "create a "
+	opWithoutSortingKey      = " table without a sorting key"
+	opApplySetting           = "apply setting "
+	reasonUnsortedTuple      = "ORDER BY tuple() means no sorting key"
+	reasonPrimaryKeyPrefix   = "a MergeTree primary key must be a prefix of the sorting key"
+	reasonDeclareSortingKey  = "declare Primary(...) or OrderBy(...), or Unsorted() for ORDER BY tuple()"
+	reasonSettingIdentifiers = "setting names are plain identifiers"
+)
 
 // clickhouseStorage renders the ENGINE clause and, for MergeTree engines,
 // the sorting key (defaulting to the primary key), partition key and TTL.
 func (g grammar) clickhouseStorage(bp *Blueprint, primary []string) (string, error) {
-	engineName := cmp.Or(bp.engine, "MergeTree")
-	family, _, _ := strings.Cut(engineName, "(")
+	engineName := cmp.Or(bp.engine, clickhouseMergeTree)
+	family, _, _ := strings.Cut(engineName, sqltext.OpenParen)
 	o := bp.sorting
-	s := " ENGINE = " + engineName
-	if !strings.HasSuffix(strings.TrimSpace(family), "MergeTree") {
-		if len(o.orderBy) > 0 || o.unsorted || o.partitionBy != "" || o.ttl != "" || primary != nil {
-			return "", g.unsupported(bp.table, "declare a primary key, sorting key, partition key or TTL", "engine "+engineName+" is not a MergeTree engine")
+	s := tableEngine + engineName
+	if !strings.HasSuffix(strings.TrimSpace(family), clickhouseMergeTree) {
+		if len(o.orderBy) > emptyLen || o.unsorted || o.partitionBy != noValue || o.ttl != noValue || primary != nil {
+			return noSQL, g.unsupported(bp.table, opDeclareKeys, opEngine+engineName+opNotMergeTree)
 		}
 	} else {
 		switch {
-		case o.unsorted && (len(o.orderBy) > 0 || primary != nil):
-			return "", g.unsupported(bp.table, "declare Unsorted() together with a sorting or primary key", "ORDER BY tuple() means no sorting key")
+		case o.unsorted && (len(o.orderBy) > emptyLen || primary != nil):
+			return noSQL, g.unsupported(bp.table, opDeclareUnsorted, reasonUnsortedTuple)
 		case o.unsorted:
-			s += " ORDER BY tuple()"
-		case len(o.orderBy) > 0:
-			s += " ORDER BY " + g.clickhouseKey(o.orderBy)
+			s += sqltext.OrderBy + clickhouseTuple
+		case len(o.orderBy) > emptyLen:
+			s += sqltext.OrderBy + g.clickhouseKey(o.orderBy)
 			if primary != nil && (len(primary) > len(o.orderBy) || !slices.Equal(primary, o.orderBy[:len(primary)])) {
-				return "", g.unsupported(bp.table, "use primary key ("+strings.Join(primary, ", ")+") with sorting key ("+strings.Join(o.orderBy, ", ")+")",
-					"a MergeTree primary key must be a prefix of the sorting key")
+				return noSQL, g.unsupported(bp.table, opUsePrimaryKey+strings.Join(primary, sqltext.ListSeparator)+opWithSortingKey+strings.Join(o.orderBy, sqltext.ListSeparator)+sqltext.CloseParen,
+					reasonPrimaryKeyPrefix)
 			}
 			if primary != nil && len(primary) < len(o.orderBy) {
-				s += " PRIMARY KEY " + g.clickhouseKey(primary)
+				s += sqltext.Space + sqlPrimaryKey + sqltext.Space + g.clickhouseKey(primary)
 			}
 		case primary != nil:
-			s += " ORDER BY " + g.clickhouseKey(primary)
+			s += sqltext.OrderBy + g.clickhouseKey(primary)
 		default:
-			return "", g.unsupported(bp.table, "create a "+engineName+" table without a sorting key",
-				"declare Primary(...) or OrderBy(...), or Unsorted() for ORDER BY tuple()")
+			return noSQL, g.unsupported(bp.table, opCreateA+engineName+opWithoutSortingKey, reasonDeclareSortingKey)
 		}
-		if o.partitionBy != "" {
-			s += " PARTITION BY " + o.partitionBy
+		if o.partitionBy != noValue {
+			s += clickhousePartitionBy + o.partitionBy
 		}
-		if o.ttl != "" {
-			s += " TTL " + o.ttl
+		if o.ttl != noValue {
+			s += clickhouseTTL + o.ttl
 		}
 	}
-	if len(o.settings) > 0 {
+	if len(o.settings) > emptyLen {
 		parts := make([]string, len(o.settings))
 		for i, st := range o.settings {
 			if !settingName.MatchString(st.name) {
-				return "", g.unsupported(bp.table, "apply setting "+strconv.Quote(st.name), "setting names are plain identifiers")
+				return noSQL, g.unsupported(bp.table, opApplySetting+strconv.Quote(st.name), reasonSettingIdentifiers)
 			}
-			parts[i] = st.name + " = " + g.literal(st.value)
+			parts[i] = st.name + sqltext.Equals + g.literal(st.value)
 		}
-		s += " SETTINGS " + strings.Join(parts, ", ")
+		s += clickhouseSettings + strings.Join(parts, sqltext.ListSeparator)
 	}
-	if bp.comment != "" {
-		s += " COMMENT " + g.literal(bp.comment)
+	if bp.comment != noValue {
+		s += sqlComment + g.literal(bp.comment)
 	}
 	return s, nil
 }
