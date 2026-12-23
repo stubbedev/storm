@@ -8,6 +8,36 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/stubbedev/storm/internal/sqltext"
+)
+
+const (
+	firstIndex = 0
+	emptyLen   = 0
+	noneUsed   = 0
+)
+
+const (
+	wildcardColumn     = "*"
+	escapedPlaceholder = "??"
+	noClause           = ""
+)
+
+const (
+	decimalBase    = 10
+	floatFormat    = 'g'
+	floatPrecision = -1
+	floatBits      = 64
+)
+
+const (
+	errFmtIdentifierTooLong = "orm: %s keeps names of at most %d %s, and %q is longer"
+	identifierChars         = "characters"
+	identifierBytes         = "bytes"
+	errFmtRawSQL            = "orm: raw SQL %q: %w"
+	errFmtRawTooFewArgs     = "orm: raw SQL %q has more placeholders than its %d arguments"
+	errFmtRawTooManyArgs    = "orm: raw SQL %q has %d placeholders for %d arguments"
 )
 
 // SQL accumulates a statement and its arguments for one dialect. Every query
@@ -45,20 +75,20 @@ func (b *SQL) Write(parts ...string) {
 // ("users.id" is table users, column id) and a * part stays bare
 // ("users.*").
 func (b *SQL) Ident(name string) {
-	i := 0
-	for part := range strings.SplitSeq(name, ".") {
-		if i > 0 {
-			b.sb.WriteByte('.')
+	i := firstIndex
+	for part := range strings.SplitSeq(name, sqltext.QualifierSeparator) {
+		if i > firstIndex {
+			b.sb.WriteString(sqltext.QualifierSeparator)
 		}
 		i++
-		if part == "*" {
-			b.sb.WriteByte('*')
+		if part == wildcardColumn {
+			b.sb.WriteString(wildcardColumn)
 			continue
 		}
 		if l, ok := b.Dialect.(identifierLimiter); ok {
 			if limit, chars := l.identifierLimit(); identifierSize(part, chars) > limit {
-				b.fail(fmt.Errorf("orm: %s keeps names of at most %d %s, and %q is longer", b.Dialect.Name(), limit,
-					map[bool]string{true: "characters", false: "bytes"}[chars], part))
+				b.fail(fmt.Errorf(errFmtIdentifierTooLong, b.Dialect.Name(), limit,
+					map[bool]string{true: identifierChars, false: identifierBytes}[chars], part))
 			}
 		}
 		writeQuoted(&b.sb, b.Dialect, part)
@@ -119,9 +149,9 @@ func wrapVector(b *SQL, v any, fn string) bool {
 	if _, ok := vectorOf(v); !ok {
 		return false
 	}
-	b.sb.WriteString(fn + "(")
+	b.sb.WriteString(fn + sqltext.OpenParen)
 	b.bind(v)
-	b.sb.WriteString(")")
+	b.sb.WriteString(sqltext.CloseParen)
 	return true
 }
 
@@ -144,23 +174,23 @@ func (b *SQL) bind(v any) {
 // ?? is a literal ?, and an unterminated one or a placeholder count that differs from len(args) fails the statement.
 func (b *SQL) Raw(sql string, args ...any) {
 	lex := lexiconOf(b.Dialect)
-	used := 0
-	for i := 0; i < len(sql); {
+	used := noneUsed
+	for i := firstByte; i < len(sql); {
 		end, err := lex.textEnd(sql, i)
 		if err != nil {
-			b.fail(fmt.Errorf("orm: raw SQL %q: %w", sql, err))
+			b.fail(fmt.Errorf(errFmtRawSQL, sql, err))
 			return
 		}
 		switch {
 		case end > i:
 			b.sb.WriteString(sql[i:end])
 			i = end
-		case strings.HasPrefix(sql[i:], "??"):
-			b.sb.WriteByte('?')
-			i += 2
-		case sql[i] == '?':
+		case strings.HasPrefix(sql[i:], escapedPlaceholder):
+			b.sb.WriteByte(sqltext.Placeholder)
+			i += len(escapedPlaceholder)
+		case sql[i] == sqltext.Placeholder:
 			if used == len(args) {
-				b.fail(fmt.Errorf("orm: raw SQL %q has more placeholders than its %d arguments", sql, len(args)))
+				b.fail(fmt.Errorf(errFmtRawTooFewArgs, sql, len(args)))
 				return
 			}
 			b.Arg(args[used])
@@ -172,7 +202,7 @@ func (b *SQL) Raw(sql string, args ...any) {
 		}
 	}
 	if used < len(args) {
-		b.fail(fmt.Errorf("orm: raw SQL %q has %d placeholders for %d arguments", sql, used, len(args)))
+		b.fail(fmt.Errorf(errFmtRawTooManyArgs, sql, used, len(args)))
 	}
 }
 
@@ -187,7 +217,7 @@ func (b *SQL) Col(table, column string) {
 		return
 	}
 	b.Ident(table)
-	b.sb.WriteString(".")
+	b.sb.WriteString(sqltext.QualifierSeparator)
 	b.Ident(column)
 }
 
@@ -223,13 +253,13 @@ func literal(d Dialect, v any) (string, error) {
 	if val, ok := v.(driver.Valuer); ok {
 		raw, err := val.Value()
 		if err != nil {
-			return "", fmt.Errorf("orm: converting %T: %w", v, err)
+			return noClause, fmt.Errorf(errPrefix+errFmtConverting, v, err)
 		}
 		return literal(d, raw)
 	}
 	switch v := v.(type) {
 	case nil:
-		return "NULL", nil
+		return sqltext.Null, nil
 	case string:
 		return stringLiteral(d, v), nil
 	case []byte:
@@ -237,20 +267,20 @@ func literal(d Dialect, v any) (string, error) {
 	case bool:
 		return d.Bool(v), nil
 	case time.Time:
-		return "'" + v.UTC().Format("2006-01-02 15:04:05.999999999") + "'", nil
+		return string(sqltext.SingleQuote) + v.UTC().Format(sqltext.TimestampLayout) + string(sqltext.SingleQuote), nil
 	case int:
 		return strconv.Itoa(v), nil
 	case int64:
-		return strconv.FormatInt(v, 10), nil
+		return strconv.FormatInt(v, decimalBase), nil
 	case float64:
-		return strconv.FormatFloat(v, 'g', -1, 64), nil
+		return strconv.FormatFloat(v, floatFormat, floatPrecision, floatBits), nil
 	}
 	return stringLiteral(d, fmt.Sprint(v)), nil
 }
 
 func stringLiteral(d Dialect, s string) string {
-	if lexiconOf(d).backslashEscapes('\'') {
-		s = strings.ReplaceAll(s, `\`, `\\`)
+	if lexiconOf(d).backslashEscapes(sqltext.SingleQuote) {
+		s = strings.ReplaceAll(s, string(sqltext.Backslash), sqltext.EscapedBackslash)
 	}
-	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+	return string(sqltext.SingleQuote) + strings.ReplaceAll(s, string(sqltext.SingleQuote), sqltext.EscapedSingleQuote) + string(sqltext.SingleQuote)
 }

@@ -7,6 +7,22 @@ import (
 	"slices"
 )
 
+const (
+	binaryIDSize     = 16
+	uuidTextSize     = 36
+	uuidSeparator    = '-'
+	uuidTimeMidStart = 4
+	uuidVersionStart = 6
+	uuidVariantStart = 8
+	uuidNodeStart    = 10
+	uuidTypeName     = "UUID"
+
+	errFmtColumnTypes      = "orm: reading the result's column types: %w"
+	errFmtNoFieldForColumn = "orm: %s has no field for selected column %q"
+)
+
+var uuidGroupEnds = [...]int{uuidTimeMidStart, uuidVersionStart, uuidVariantStart, uuidNodeStart}
+
 // resultRows are a query's rows, scanned so that a UUID column a driver
 // hands back as 16 raw bytes (DuckDB) reads as its canonical text.
 type resultRows struct {
@@ -18,11 +34,11 @@ func (r *resultRows) Scan(dsts ...any) error {
 	if r.uuids == nil {
 		types, err := r.ColumnTypes()
 		if err != nil {
-			return fmt.Errorf("orm: reading the result's column types: %w", err)
+			return fmt.Errorf(errFmtColumnTypes, err)
 		}
 		r.uuids = make([]bool, len(types))
 		for i, t := range types {
-			r.uuids[i] = t.DatabaseTypeName() == "UUID"
+			r.uuids[i] = t.DatabaseTypeName() == uuidTypeName
 		}
 	}
 	if !slices.Contains(r.uuids, true) {
@@ -40,24 +56,20 @@ func (r *resultRows) Scan(dsts ...any) error {
 type uuidText struct{ dst any }
 
 func (u uuidText) Scan(src any) error {
-	if b, ok := src.([]byte); ok && len(b) == 16 {
+	if b, ok := src.([]byte); ok && len(b) == binaryIDSize {
 		src = formatUUID(b)
 	}
 	return nullable(u).Scan(src)
 }
 
 func formatUUID(b []byte) string {
-	var out [36]byte
-	hex.Encode(out[0:8], b[0:4])
-	out[8] = '-'
-	hex.Encode(out[9:13], b[4:6])
-	out[13] = '-'
-	hex.Encode(out[14:18], b[6:8])
-	out[18] = '-'
-	hex.Encode(out[19:23], b[8:10])
-	out[23] = '-'
-	hex.Encode(out[24:], b[10:])
-	return string(out[:])
+	out := make([]byte, emptyLen, uuidTextSize)
+	var start int
+	for _, end := range uuidGroupEnds {
+		out = append(hex.AppendEncode(out, b[start:end]), uuidSeparator)
+		start = end
+	}
+	return string(hex.AppendEncode(out, b[start:]))
 }
 
 type modelDests[M any, K comparable] struct {
@@ -76,7 +88,7 @@ func newModelDests[M any, K comparable](t *Table[M, K], cols []string) (modelDes
 	for i, c := range cols {
 		f, ok := index[c]
 		if !ok {
-			return modelDests[M, K]{}, fmt.Errorf("orm: %s has no field for selected column %q", t.Name, c)
+			return modelDests[M, K]{}, fmt.Errorf(errFmtNoFieldForColumn, t.Name, c)
 		}
 		fields[i] = f
 	}

@@ -8,6 +8,15 @@ import (
 	"unsafe"
 )
 
+const (
+	structStart = 0
+	zeroSize    = 0
+
+	errFmtLayoutAccessors = "orm: table %s needs both Field and State"
+	errFmtDuplicateColumn = "orm: table %s declares column %q twice"
+	errFmtNoFieldPointer  = "orm: %s.Field returns no field pointer for column %q"
+)
+
 type tableLayout struct {
 	index   map[string]int
 	columns []int
@@ -41,7 +50,7 @@ func (t *Table[M, K]) plan() *tableLayout {
 
 func buildLayout[M any, K comparable](t *Table[M, K]) *tableLayout {
 	if t.Field == nil || t.State == nil {
-		panic(fmt.Sprintf("orm: table %s needs both Field and State", t.Name))
+		panic(fmt.Sprintf(errFmtLayoutAccessors, t.Name))
 	}
 	names := slices.Concat(t.Columns, t.VirtualColumns)
 	l := &tableLayout{index: make(map[string]int, len(names)), columns: make([]int, len(t.Columns))}
@@ -50,7 +59,7 @@ func buildLayout[M any, K comparable](t *Table[M, K]) *tableLayout {
 	spans := make([]fieldSpan, len(t.Columns))
 	for i, name := range names {
 		if _, dup := l.index[name]; dup {
-			panic(fmt.Sprintf("orm: table %s declares column %q twice", t.Name, name))
+			panic(fmt.Sprintf(errFmtDuplicateColumn, t.Name, name))
 		}
 		l.index[name] = i
 		if i < len(t.Columns) {
@@ -58,7 +67,7 @@ func buildLayout[M any, K comparable](t *Table[M, K]) *tableLayout {
 		}
 		p := reflect.ValueOf(t.Field(probe, i))
 		if p.Kind() != reflect.Pointer || p.IsNil() {
-			panic(fmt.Sprintf("orm: %s.Field returns no field pointer for column %q", t.Name, name))
+			panic(fmt.Sprintf(errFmtNoFieldPointer, t.Name, name))
 		}
 		if i >= len(t.Columns) {
 			continue
@@ -68,7 +77,7 @@ func buildLayout[M any, K comparable](t *Table[M, K]) *tableLayout {
 			l.deep = append(l.deep, i)
 		}
 	}
-	l.clear = nonColumnFields(reflect.ValueOf(probe).Elem(), 0, nil, spans)
+	l.clear = nonColumnFields(reflect.ValueOf(probe).Elem(), structStart, nil, spans)
 	return l
 }
 
@@ -83,7 +92,7 @@ func nonColumnFields(v reflect.Value, offset uintptr, path []int, spans []fieldS
 		case slices.Contains(spans, fieldSpan{offset: start, typ: sf.Type}):
 		case sf.Type.Kind() == reflect.Struct && containsColumn(spans, start, start+sf.Type.Size()):
 			out = append(out, nonColumnFields(v.Field(i), start, fieldPath, spans)...)
-		case sf.Type.Size() > 0:
+		case sf.Type.Size() > zeroSize:
 			out = append(out, clearedField{path: fieldPath, settable: v.Field(i).CanSet()})
 		}
 	}

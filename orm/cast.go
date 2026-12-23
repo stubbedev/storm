@@ -16,6 +16,22 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
+const (
+	noCiphertext   = ""
+	noHash         = ""
+	bcryptHashSize = 60
+
+	errFmtScanJSON          = "orm: cannot scan %T into JSON: %w"
+	errFmtEncryptionKeySize = "orm: an encryption key must be %d bytes, got %d"
+	errNoEncryptionKey      = "orm: call orm.SetEncryptionKey before using Encrypted"
+	errFmtDecrypting        = "orm: decrypting value: %w"
+	errEncryptedTooShort    = "orm: encrypted value is too short"
+	errFmtScanEncrypted     = "orm: cannot scan %T into Encrypted"
+	errFmtHashing           = "orm: hashing a password: %w"
+	errFmtScanHashed        = "orm: cannot scan %T into Hashed"
+	errNotBcrypt            = "orm: the stored value is not a bcrypt hash"
+)
+
 // JSON stores V as JSON text — Eloquent's 'array' / 'object' / AsCollection
 // casts. Other casts are plain Go types (time.Time, bool, typed string
 // enums) or any type implementing sql.Scanner and driver.Valuer.
@@ -39,7 +55,7 @@ func (j *JSON[V]) Scan(src any) error {
 	}
 	b, err := json.Marshal(src)
 	if err != nil {
-		return fmt.Errorf("orm: cannot scan %T into JSON: %w", src, err)
+		return fmt.Errorf(errFmtScanJSON, src, err)
 	}
 	return j.decode(b)
 }
@@ -69,7 +85,7 @@ const EncryptionKeySize = 32
 // key from an unset environment variable included — is refused.
 func SetEncryptionKey(key []byte) error {
 	if len(key) != EncryptionKeySize {
-		return fmt.Errorf("orm: an encryption key must be %d bytes, got %d", EncryptionKeySize, len(key))
+		return fmt.Errorf(errFmtEncryptionKeySize, EncryptionKeySize, len(key))
 	}
 	k := bytes.Clone(key)
 	encryptionKey.Store(&k)
@@ -80,7 +96,7 @@ func SetEncryptionKey(key []byte) error {
 func aead() (cipher.AEAD, error) {
 	key := encryptionKey.Load()
 	if key == nil {
-		return nil, errors.New("orm: call orm.SetEncryptionKey before using Encrypted")
+		return nil, errors.New(errNoEncryptionKey)
 	}
 	block, err := aes.NewCipher(*key)
 	if err != nil {
@@ -92,11 +108,11 @@ func aead() (cipher.AEAD, error) {
 func sealed(v []byte) (string, error) {
 	gcm, err := aead()
 	if err != nil {
-		return "", err
+		return noCiphertext, err
 	}
 	nonce := make([]byte, gcm.NonceSize())
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
-		return "", err
+		return noCiphertext, err
 	}
 	return base64.StdEncoding.EncodeToString(gcm.Seal(nonce, nonce, v, nil)), nil
 }
@@ -108,14 +124,14 @@ func opened(s string) ([]byte, error) {
 	}
 	raw, err := base64.StdEncoding.DecodeString(s)
 	if err != nil {
-		return nil, fmt.Errorf("orm: decrypting value: %w", err)
+		return nil, fmt.Errorf(errFmtDecrypting, err)
 	}
 	if len(raw) < gcm.NonceSize() {
-		return nil, errors.New("orm: encrypted value is too short")
+		return nil, errors.New(errEncryptedTooShort)
 	}
 	plain, err := gcm.Open(nil, raw[:gcm.NonceSize()], raw[gcm.NonceSize():], nil)
 	if err != nil {
-		return nil, fmt.Errorf("orm: decrypting value: %w", err)
+		return nil, fmt.Errorf(errFmtDecrypting, err)
 	}
 	return plain, nil
 }
@@ -147,9 +163,9 @@ func (e *Encrypted[V]) Scan(src any) error {
 	case []byte:
 		text = string(s)
 	default:
-		return fmt.Errorf("orm: cannot scan %T into Encrypted", src)
+		return fmt.Errorf(errFmtScanEncrypted, src)
 	}
-	if text == "" {
+	if text == noCiphertext {
 		var zero V
 		e.V = zero
 		return nil
@@ -192,16 +208,16 @@ type Hashed struct{ hash string }
 func HashPassword(plain string) (Hashed, error) {
 	hash, err := bcrypt.GenerateFromPassword([]byte(plain), bcrypt.DefaultCost)
 	if err != nil {
-		return Hashed{}, fmt.Errorf("orm: hashing a password: %w", err)
+		return Hashed{}, fmt.Errorf(errFmtHashing, err)
 	}
 	return Hashed{string(hash)}, nil
 }
 
 // IsZero reports whether no password is set.
-func (h Hashed) IsZero() bool { return h.hash == "" }
+func (h Hashed) IsZero() bool { return h.hash == noHash }
 
 func (h Hashed) Value() (driver.Value, error) {
-	if h.hash == "" {
+	if h.hash == noHash {
 		return nil, nil
 	}
 	return h.hash, nil
@@ -218,10 +234,10 @@ func (h *Hashed) Scan(src any) error {
 	case []byte:
 		s = string(v)
 	default:
-		return fmt.Errorf("orm: cannot scan %T into Hashed", src)
+		return fmt.Errorf(errFmtScanHashed, src)
 	}
 	if !isBcrypt(s) {
-		return errors.New("orm: the stored value is not a bcrypt hash")
+		return errors.New(errNotBcrypt)
 	}
 	*h = Hashed{s}
 	return nil
@@ -229,7 +245,7 @@ func (h *Hashed) Scan(src any) error {
 
 // Matches reports whether plain verifies against the stored hash.
 func (h Hashed) Matches(plain string) bool {
-	return h.hash != "" && bcrypt.CompareHashAndPassword([]byte(h.hash), []byte(plain)) == nil
+	return h.hash != noHash && bcrypt.CompareHashAndPassword([]byte(h.hash), []byte(plain)) == nil
 }
 
 // MarshalJSON writes the hash, never a password; UnmarshalJSON accepts
@@ -241,7 +257,7 @@ func (h *Hashed) UnmarshalJSON(b []byte) error {
 	if err := json.Unmarshal(b, &s); err != nil {
 		return err
 	}
-	if s == "" {
+	if s == noHash {
 		*h = Hashed{}
 		return nil
 	}
@@ -250,5 +266,5 @@ func (h *Hashed) UnmarshalJSON(b []byte) error {
 
 func isBcrypt(s string) bool {
 	_, err := bcrypt.Cost([]byte(s))
-	return len(s) == 60 && err == nil
+	return len(s) == bcryptHashSize && err == nil
 }

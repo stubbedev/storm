@@ -7,6 +7,29 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/stubbedev/storm/internal/sqltext"
+)
+
+const (
+	keywordInto      = " INTO "
+	keywordValues    = "VALUES "
+	keywordReturning = " RETURNING "
+	columnListOpen   = sqltext.Space + sqltext.OpenParen
+	columnListClose  = sqltext.CloseParen + sqltext.Space
+	keyPartSeparator = "\x00"
+	noKeyCombination = ""
+	noID             = 0
+
+	docVerbInsert         = "insert"
+	docVerbInsertOrIgnore = "insert or ignore"
+	docVerbUpsert         = "upsert"
+	fmtDocWriteSummary    = "%s %s (%d documents)"
+
+	errFmtConflictColumn      = "orm: insert into %s: rows must set the conflict column %q"
+	errFmtNoReturnedKey       = "orm: insert returned no %s"
+	errFmtReadingGeneratedKey = "orm: reading the generated %s: %w"
+	errFmtNoAutoKeys          = "orm: %s does not generate integer keys; give %s a uuid, ulid or manual key"
 )
 
 // insertSettings marks dialects whose INSERT statements carry settings
@@ -15,34 +38,34 @@ type insertSettings interface{ insertSettings() string }
 
 // writeInsert renders rows, each aligned to cols, as one INSERT into table.
 func writeInsert(b *SQL, verb, table string, cols []string, rows [][]colSet) {
-	b.Write(verb, " INTO ")
+	b.Write(verb, keywordInto)
 	b.Ident(table)
-	b.Write(" (")
+	b.Write(columnListOpen)
 	for i, c := range cols {
-		if i > 0 {
-			b.Write(", ")
+		if i > firstIndex {
+			b.Write(sqltext.ListSeparator)
 		}
 		b.Ident(c)
 	}
-	b.Write(") ")
+	b.Write(columnListClose)
 	if s, ok := b.Dialect.(insertSettings); ok {
-		b.Write(s.insertSettings(), " ")
+		b.Write(s.insertSettings(), sqltext.Space)
 	}
-	b.Write("VALUES ")
+	b.Write(keywordValues)
 	b.values = true
 	defer func() { b.values = false }()
 	for r, row := range rows {
-		if r > 0 {
-			b.Write(", ")
+		if r > firstIndex {
+			b.Write(sqltext.ListSeparator)
 		}
-		b.Write("(")
+		b.Write(sqltext.OpenParen)
 		for i, s := range row {
-			if i > 0 {
-				b.Write(", ")
+			if i > firstIndex {
+				b.Write(sqltext.ListSeparator)
 			}
 			s.renderValue(b)
 		}
-		b.Write(")")
+		b.Write(sqltext.CloseParen)
 	}
 }
 
@@ -75,7 +98,7 @@ func (c conflict) clause(b *SQL) {
 // keys are the columns collisions are matched on where the engine has no
 // constraint to match them: uniqueBy, or the table's key.
 func (c conflict) keys(key string) []string {
-	if len(c.uniqueBy) > 0 {
+	if len(c.uniqueBy) > emptyLen {
 		return c.uniqueBy
 	}
 	return []string{key}
@@ -96,8 +119,8 @@ func (c conflict) storeDocs(ctx context.Context, ds DocStore, conn, table string
 	default:
 		err = ds.InsertDocs(ctx, table, key, docs)
 	}
-	verb := map[conflictKind]string{conflictFail: "insert", conflictIgnore: "insert or ignore", conflictUpdate: "upsert"}[c.kind]
-	emitDocRaw(conn, fmt.Sprintf("%s %s (%d documents)", verb, table, len(docs)), time.Since(start), err)
+	verb := map[conflictKind]string{conflictFail: docVerbInsert, conflictIgnore: docVerbInsertOrIgnore, conflictUpdate: docVerbUpsert}[c.kind]
+	emitDocRaw(conn, fmt.Sprintf(fmtDocWriteSummary, verb, table, len(docs)), time.Since(start), err)
 	return err
 }
 
@@ -107,7 +130,7 @@ type conflictEmulator interface{ emulatesConflicts() }
 
 // insertSQL inserts rows, aligned to cols, into table on an SQL connection.
 func insertSQL(ctx context.Context, name, table string, cols []string, rows [][]colSet, c conflict, key string) error {
-	if len(rows) == 0 {
+	if len(rows) == emptyLen {
 		return nil
 	}
 	conn, err := sqlConn(ctx, name)
@@ -135,15 +158,15 @@ func emulateConflicts(ctx context.Context, name, table string, cols []string, ro
 	keys := c.keys(key)
 	pos := make([]int, len(keys))
 	for i, k := range keys {
-		if pos[i] = slices.Index(cols, k); pos[i] < 0 {
-			return fmt.Errorf("orm: insert into %s: rows must set the conflict column %q", table, k)
+		if pos[i] = slices.Index(cols, k); pos[i] == notFound {
+			return fmt.Errorf(errFmtConflictColumn, table, k)
 		}
 	}
 	keyOf := func(row []colSet) (string, bool) {
 		vals := make([]any, len(pos))
 		for i, p := range pos {
 			if row[p].expr != nil || row[p].raw == nil {
-				return "", false
+				return noKeyCombination, false
 			}
 			vals[i] = row[p].raw
 		}
@@ -154,22 +177,22 @@ func emulateConflicts(ctx context.Context, name, table string, cols []string, ro
 		return err
 	}
 	fresh, clash := splitByKey(rows, keyOf, taken)
-	if len(fresh) > 0 {
-		if _, err := execOn(ctx, name, func(b *SQL) { writeInsert(b, "INSERT", table, cols, fresh) }); err != nil {
+	if len(fresh) > emptyLen {
+		if _, err := execOn(ctx, name, func(b *SQL) { writeInsert(b, insertVerb, table, cols, fresh) }); err != nil {
 			return err
 		}
 	}
-	if c.kind != conflictUpdate || len(clash) == 0 {
+	if c.kind != conflictUpdate || len(clash) == emptyLen {
 		return nil
 	}
 	match := func(row []colSet) frag {
 		return func(b *SQL) {
 			for i, p := range pos {
-				if i > 0 {
-					b.Write(" AND ")
+				if i > firstIndex {
+					b.Write(keywordAnd)
 				}
 				b.Ident(keys[i])
-				b.Write(" = ")
+				b.Write(sqltext.Equals)
 				b.Arg(row[p].raw)
 			}
 		}
@@ -177,33 +200,33 @@ func emulateConflicts(ctx context.Context, name, table string, cols []string, ro
 	var sets []colSet
 	for _, u := range c.update {
 		p := slices.Index(cols, u)
-		if p < 0 {
+		if p == notFound {
 			continue
 		}
 		sets = append(sets, colSet{col: u, expr: func(b *SQL) {
-			b.Write("multiIf(")
+			b.Write(clickhouseMultiIf)
 			for _, row := range slices.Backward(clash) {
 				match(row)(b)
-				b.Write(", ")
+				b.Write(sqltext.ListSeparator)
 				row[p].renderValue(b)
-				b.Write(", ")
+				b.Write(sqltext.ListSeparator)
 			}
 			b.Ident(u)
-			b.Write(")")
+			b.Write(sqltext.CloseParen)
 		}})
 	}
-	if len(sets) == 0 {
+	if len(sets) == emptyLen {
 		return nil
 	}
 	where := func(b *SQL) {
-		b.Write(" WHERE ")
+		b.Write(sqltext.Where)
 		for i, row := range clash {
-			if i > 0 {
-				b.Write(" OR ")
+			if i > firstIndex {
+				b.Write(keywordOr)
 			}
-			b.Write("(")
+			b.Write(sqltext.OpenParen)
 			match(row)(b)
-			b.Write(")")
+			b.Write(sqltext.CloseParen)
 		}
 	}
 	_, err = execOn(ctx, name, func(b *SQL) { writeUpdate(b, table, sets, where) })
@@ -219,33 +242,33 @@ func takenKeys(ctx context.Context, name, table string, keys []string, pos []int
 			keyed = append(keyed, row)
 		}
 	}
-	if len(keyed) == 0 {
+	if len(keyed) == emptyLen {
 		return taken, nil
 	}
 	found, err := readRows(ctx, name, func(b *SQL) {
-		b.Write("SELECT ")
+		b.Write(selectKeyword)
 		for i, k := range keys {
-			if i > 0 {
-				b.Write(", ")
+			if i > firstIndex {
+				b.Write(sqltext.ListSeparator)
 			}
 			b.Ident(k)
 		}
-		b.Write(" FROM ")
+		b.Write(sqltext.From)
 		b.Ident(table)
-		b.Write(" WHERE ")
+		b.Write(sqltext.Where)
 		for i, k := range keys {
-			if i > 0 {
-				b.Write(" AND ")
+			if i > firstIndex {
+				b.Write(keywordAnd)
 			}
 			b.Ident(k)
-			b.Write(" IN (")
+			b.Write(sqltext.In)
 			for j, row := range keyed {
-				if j > 0 {
-					b.Write(", ")
+				if j > firstIndex {
+					b.Write(sqltext.ListSeparator)
 				}
 				b.Arg(row[pos[i]].raw)
 			}
-			b.Write(")")
+			b.Write(sqltext.CloseParen)
 		}
 	})
 	if err != nil {
@@ -298,7 +321,7 @@ func keyString(vals []any) string {
 			parts[i] = fmt.Sprint(x)
 		}
 	}
-	return strings.Join(parts, "\x00")
+	return strings.Join(parts, keyPartSeparator)
 }
 
 // insertGetID runs insert and returns the key column the database
@@ -307,33 +330,33 @@ func keyString(vals []any) string {
 func insertGetID(ctx context.Context, name, table, key string, insert frag) (int64, error) {
 	c, err := sqlConn(ctx, name)
 	if err != nil {
-		return 0, err
+		return noID, err
 	}
 	if err := needAutoKeys(c.Dialect, table); err != nil {
-		return 0, err
+		return noID, err
 	}
 	if !c.Dialect.Returning() {
 		res, err := execOn(ctx, name, insert)
 		if err != nil {
-			return 0, err
+			return noID, err
 		}
 		return res.LastInsertId()
 	}
 	rows, err := writeRows(ctx, name, func(b *SQL) {
 		insert(b)
-		b.Write(" RETURNING ")
+		b.Write(keywordReturning)
 		b.Ident(key)
 	})
 	if err != nil {
-		return 0, err
+		return noID, err
 	}
 	defer closeRows(rows)
 	if !rows.Next() {
-		return 0, cmp.Or(rows.Err(), fmt.Errorf("orm: insert returned no %s", key))
+		return noID, cmp.Or(rows.Err(), fmt.Errorf(errFmtNoReturnedKey, key))
 	}
 	var id int64
 	if err := rows.Scan(&id); err != nil {
-		return 0, fmt.Errorf("orm: reading the generated %s: %w", key, err)
+		return noID, fmt.Errorf(errFmtReadingGeneratedKey, key, err)
 	}
 	return id, rows.Err()
 }
@@ -344,7 +367,7 @@ func needAutoKeys(d Dialect, table string) error {
 	if d.AutoKeys() {
 		return nil
 	}
-	return fmt.Errorf("orm: %s does not generate integer keys; give %s a uuid, ulid or manual key", d.Name(), table)
+	return fmt.Errorf(errFmtNoAutoKeys, d.Name(), table)
 }
 
 // uncountedMutator marks dialects whose driver reports no affected rows
@@ -357,25 +380,25 @@ type uncountedMutator interface{ uncountedMutations() }
 func mutate(ctx context.Context, name, table string, where, stmt frag) (int64, error) {
 	c, err := sqlConn(ctx, name)
 	if err != nil {
-		return 0, err
+		return noCount, err
 	}
 	if _, ok := c.Dialect.(uncountedMutator); !ok {
 		res, err := execOn(ctx, name, stmt)
 		if err != nil {
-			return 0, err
+			return noCount, err
 		}
 		return res.RowsAffected()
 	}
 	n, err := scalarOn[int64](ctx, name, func(b *SQL) {
-		b.Write("SELECT COUNT(*) FROM ")
+		b.Write(selectKeyword, countAll, sqltext.From)
 		b.Ident(table)
 		where(b)
 	})
 	if err != nil {
-		return 0, err
+		return noCount, err
 	}
 	if _, err := execOn(ctx, name, stmt); err != nil {
-		return 0, err
+		return noCount, err
 	}
 	return n, nil
 }

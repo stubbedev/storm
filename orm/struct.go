@@ -11,6 +11,40 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/stubbedev/storm/internal/sqltext"
+)
+
+const (
+	keywordBetween    = " BETWEEN "
+	keywordNotBetween = " NOT BETWEEN "
+	keywordNotIn      = " NOT IN ("
+	notExistsOpen     = "NOT EXISTS ("
+	initialLen        = 1
+
+	methodInsertOrIgnore = "insertOrIgnore"
+	methodUpsert         = "upsert"
+
+	reasonRowRawCondition = "a raw or SQL-specific condition (whereRaw)"
+	reasonRawSource       = "a raw table source (FromRaw)"
+	reasonRandomOrder     = "random order"
+	reasonComputedSelects = "raw or computed selects"
+	reasonColumnAliases   = "column aliases"
+
+	errFmtRawSourceReadOnly = "orm: %s on %s: a raw table source (FromRaw) is read-only"
+	errFmtCursorRandomOrder = "orm: cursor pagination on %s needs column orders, not a random order"
+	errFmtCursorObject      = "a cursor value cannot be an object: %s"
+	errFmtChunkKey          = "orm: chunk %s by %s: the rows must include %s"
+	errFmtGroupedAggregate  = "orm: %s on %s: a grouped query has one value per group; select it with SelectCols(orm.%s(...).As(name)) and Get"
+	errFmtUnionAggregate    = "orm: %s on %s: aggregate the union in SQL (SelectRaw over a subquery) or Get its rows"
+)
+
+const (
+	noDocColumn = ""
+	jsonNull    = "null"
+
+	clickhouseMultiIf = "multiIf("
+	lastElement       = 1
 )
 
 // RowQuery is a query on a table without a model — Eloquent's
@@ -54,19 +88,19 @@ type rowUnion struct {
 }
 
 // From starts a row query on a table by name.
-func From(name string) RowQuery { return RowQuery{name: name, key: "id"} }
+func From(name string) RowQuery { return RowQuery{name: name, key: DefaultKey} }
 
 // FromRaw starts a read-only row query on a raw table source, binding
 // args to its ? placeholders — a table function such as DuckDB's
 // orm.FromRaw("read_csv(?)", "events.csv").
 func FromRaw(source string, args ...any) RowQuery {
-	return RowQuery{name: source, key: "id", source: func(b *SQL) { b.Raw(source, args...) }}
+	return RowQuery{name: source, key: DefaultKey, source: func(b *SQL) { b.Raw(source, args...) }}
 }
 
 // writable refuses writes through a raw table source.
 func (r RowQuery) writable(method string) error {
 	if r.source != nil {
-		return fmt.Errorf("orm: %s on %s: a raw table source (FromRaw) is read-only", method, r.name)
+		return fmt.Errorf(errFmtRawSourceReadOnly, method, r.name)
 	}
 	return nil
 }
@@ -75,7 +109,7 @@ func (r RowQuery) writable(method string) error {
 // primary key as the InsertGetID column: orm.FromTable(Users).
 func FromTable[M any](ref TableRef[M]) RowQuery {
 	t := ref.tableRef()
-	return RowQuery{name: t.Name, conn: t.Connection, key: cmp.Or(t.PrimaryKey, "id")}
+	return RowQuery{name: t.Name, conn: t.Connection, key: cmp.Or(t.PrimaryKey, DefaultKey)}
 }
 
 // WithContext runs the query with ctx (see Query.WithContext).
@@ -200,35 +234,35 @@ func (r RowQuery) OrWhereNotExists(sub RowQuery) RowQuery {
 
 func inCond(not bool, col string, vs []any) (frag, Node) {
 	node := List{Column: col, Not: not, Values: vs}
-	if len(vs) == 0 {
-		return func(b *SQL) { b.Write(map[bool]string{false: "1 = 0", true: "1 = 1"}[not]) }, node
+	if len(vs) == emptyLen {
+		return func(b *SQL) { b.Write(map[bool]string{false: alwaysFalse, true: alwaysTrue}[not]) }, node
 	}
 	return func(b *SQL) {
 		b.Ident(col)
-		b.Write(map[bool]string{false: " IN (", true: " NOT IN ("}[not])
+		b.Write(map[bool]string{false: sqltext.In, true: keywordNotIn}[not])
 		for i, v := range vs {
-			if i > 0 {
-				b.Write(", ")
+			if i > firstIndex {
+				b.Write(sqltext.ListSeparator)
 			}
 			b.Arg(v)
 		}
-		b.Write(")")
+		b.Write(sqltext.CloseParen)
 	}, node
 }
 
 func nullCond(not bool, col string) (frag, Node) {
 	return func(b *SQL) {
 		b.Ident(col)
-		b.Write(map[bool]string{false: " IS NULL", true: " IS NOT NULL"}[not])
+		b.Write(map[bool]string{false: isNull, true: isNotNull}[not])
 	}, NullTest{Column: col, Not: not}
 }
 
 func betweenCond(not bool, col string, lo, hi any) (frag, Node) {
 	return func(b *SQL) {
 		b.Ident(col)
-		b.Write(map[bool]string{false: " BETWEEN ", true: " NOT BETWEEN "}[not])
+		b.Write(map[bool]string{false: keywordBetween, true: keywordNotBetween}[not])
 		b.Arg(lo)
-		b.Write(" AND ")
+		b.Write(keywordAnd)
 		b.Arg(hi)
 	}, Range{Column: col, Lo: lo, Hi: hi, Not: not}
 }
@@ -241,7 +275,7 @@ func columnCond(first string, op Op, second string) frag {
 	return func(b *SQL) {
 		if knownOp(b, op) {
 			b.Ident(first)
-			b.Write(" ", string(op), " ")
+			b.Write(sqltext.Space, string(op), sqltext.Space)
 			b.Ident(second)
 		}
 	}
@@ -249,9 +283,9 @@ func columnCond(first string, op Op, second string) frag {
 
 func existsCond(not bool, sub RowQuery) frag {
 	return func(b *SQL) {
-		b.Write(map[bool]string{false: "EXISTS (", true: "NOT EXISTS ("}[not])
+		b.Write(map[bool]string{false: existsOpen, true: notExistsOpen}[not])
 		sub.render(b, selectOne)
-		b.Write(")")
+		b.Write(sqltext.CloseParen)
 	}
 }
 
@@ -269,12 +303,12 @@ func (r RowQuery) addWhere(f frag, node Node) RowQuery {
 // orWhere makes the query (everything so far) OR (this condition), in the
 // document-store form too.
 func (r RowQuery) orWhere(f frag, node Node) RowQuery {
-	if len(r.where) == 0 {
+	if len(r.where) == emptyLen {
 		return r.addWhere(f, node)
 	}
 	first := r.where
 	r.where = []frag{func(b *SQL) {
-		writeJoined(b, " OR ", []frag{func(b *SQL) { writeJoined(b, " AND ", first) }, f})
+		writeJoined(b, keywordOr, []frag{func(b *SQL) { writeJoined(b, keywordAnd, first) }, f})
 	}}
 	if node == nil {
 		r.badNode = true
@@ -286,8 +320,8 @@ func (r RowQuery) orWhere(f frag, node Node) RowQuery {
 
 func writeFrags(b *SQL, parts []frag) {
 	for i, p := range parts {
-		if i > 0 {
-			b.Write(", ")
+		if i > firstIndex {
+			b.Write(sqltext.ListSeparator)
 		}
 		p(b)
 	}
@@ -296,17 +330,17 @@ func writeFrags(b *SQL, parts []frag) {
 // writeJoined joins conditions with sep, each in parentheses of its own so
 // that an OR inside one cannot take in its neighbours.
 func writeJoined(b *SQL, sep string, conds []frag) {
-	if len(conds) == 1 {
-		conds[0](b)
+	if len(conds) == singleCond {
+		conds[firstIndex](b)
 		return
 	}
 	for i, c := range conds {
-		if i > 0 {
+		if i > firstIndex {
 			b.Write(sep)
 		}
-		b.Write("(")
+		b.Write(sqltext.OpenParen)
 		c(b)
-		b.Write(")")
+		b.Write(sqltext.CloseParen)
 	}
 }
 
@@ -382,22 +416,22 @@ func (r RowQuery) HavingRaw(sql string, args ...any) RowQuery {
 // a model query: Join(Countries, Countries.ID.EqCol(Users.CountryID)).
 // Both sides of EqCol must hold the same value type.
 func (r RowQuery) Join[O any](t TableRef[O], on ...Cond[O]) RowQuery {
-	r.joins = append(slices.Clip(r.joins), joinOn("JOIN", t, on))
+	r.joins = append(slices.Clip(r.joins), joinOn(innerJoin, t, on))
 	return r
 }
 
 func (r RowQuery) LeftJoin[O any](t TableRef[O], on ...Cond[O]) RowQuery {
-	r.joins = append(slices.Clip(r.joins), joinOn("LEFT JOIN", t, on))
+	r.joins = append(slices.Clip(r.joins), joinOn(leftJoin, t, on))
 	return r
 }
 
 func (r RowQuery) RightJoin[O any](t TableRef[O], on ...Cond[O]) RowQuery {
-	r.joins = append(slices.Clip(r.joins), joinOn("RIGHT JOIN", t, on))
+	r.joins = append(slices.Clip(r.joins), joinOn(rightJoin, t, on))
 	return r
 }
 
 func (r RowQuery) CrossJoin[O any](t TableRef[O]) RowQuery {
-	r.joins = append(slices.Clip(r.joins), joinOn[O]("CROSS JOIN", t, nil))
+	r.joins = append(slices.Clip(r.joins), joinOn[O](crossJoin, t, nil))
 	return r
 }
 
@@ -416,28 +450,30 @@ func (c identExpr) build(b *SQL) { b.Ident(string(c)) }
 func (c identExpr) Name() string { return string(c) }
 
 // OrderBy sorts ascending; OrderByDesc descending.
-func (r RowQuery) OrderBy(col string) RowQuery { return r.order(col, identExpr(col), " ASC") }
+func (r RowQuery) OrderBy(col string) RowQuery { return r.order(col, identExpr(col), keywordAsc) }
 
-func (r RowQuery) OrderByDesc(col string) RowQuery { return r.order(col, identExpr(col), " DESC") }
+func (r RowQuery) OrderByDesc(col string) RowQuery { return r.order(col, identExpr(col), keywordDesc) }
 
 // OrderByCol sorts by a typed column, table-qualified like SelectCols,
 // ascending; OrderByColDesc descending.
-func (r RowQuery) OrderByCol(c QualifiedColumn) RowQuery { return r.order(c.Name(), c, " ASC") }
+func (r RowQuery) OrderByCol(c QualifiedColumn) RowQuery { return r.order(c.Name(), c, keywordAsc) }
 
-func (r RowQuery) OrderByColDesc(c QualifiedColumn) RowQuery { return r.order(c.Name(), c, " DESC") }
+func (r RowQuery) OrderByColDesc(c QualifiedColumn) RowQuery {
+	return r.order(c.Name(), c, keywordDesc)
+}
 
 func (r RowQuery) order(col string, e AnyExpr, dir string) RowQuery {
-	r.orders = append(slices.Clip(r.orders), keysetTerm{e: e, col: col, desc: dir == " DESC"})
+	r.orders = append(slices.Clip(r.orders), keysetTerm{e: e, col: col, desc: dir == keywordDesc})
 	return r
 }
 
 // Latest sorts by col (default created_at) descending; Oldest ascending.
 func (r RowQuery) Latest(col ...string) RowQuery {
-	return r.OrderByDesc(cmp.Or(slices.Concat(col, []string{"created_at"})...))
+	return r.OrderByDesc(cmp.Or(slices.Concat(col, []string{CreatedAtColumn})...))
 }
 
 func (r RowQuery) Oldest(col ...string) RowQuery {
-	return r.OrderBy(cmp.Or(slices.Concat(col, []string{"created_at"})...))
+	return r.OrderBy(cmp.Or(slices.Concat(col, []string{CreatedAtColumn})...))
 }
 
 // InRandomOrder shuffles the rows; it has no document-store form.
@@ -500,7 +536,7 @@ func (r RowQuery) Offset(n int) RowQuery {
 
 // ForPage limits the query to page (from 1) of perPage rows.
 func (r RowQuery) ForPage(page, perPage int) RowQuery {
-	return r.Limit(perPage).Offset(max(page-1, 0) * perPage)
+	return r.Limit(perPage).Offset(max(page-firstPage, noOffset) * perPage)
 }
 
 // Paginate returns page (from 1) of perPage rows with the total count, on
@@ -521,7 +557,7 @@ func (r RowQuery) SimplePaginate(perPage, page int) (SimplePage[map[string]any],
 // pageOf fetches offset pages, ordered by the key column when the query
 // has no order, so pages are stable.
 func (r RowQuery) pageOf(ctx context.Context) func(limit, offset int) ([]map[string]any, error) {
-	if len(r.orders) == 0 && len(r.groups) == 0 && !r.distinct && len(r.unions) == 0 {
+	if len(r.orders) == emptyLen && len(r.groups) == emptyLen && !r.distinct && len(r.unions) == emptyLen {
 		r = r.OrderBy(r.keyColumn())
 	}
 	return func(limit, offset int) ([]map[string]any, error) {
@@ -534,11 +570,11 @@ func (r RowQuery) pageOf(ctx context.Context) func(limit, offset int) ([]map[str
 // page starts after NextCursor. It runs on document stores too.
 func (r RowQuery) CursorPaginate(perPage int, cursor string) (CursorPage[map[string]any], error) {
 	ctx := r.context()
-	if len(r.orders) == 0 {
+	if len(r.orders) == emptyLen {
 		r = r.OrderBy(r.keyColumn())
 	}
-	if slices.ContainsFunc(r.orders, func(o keysetTerm) bool { return o.col == "" }) {
-		return CursorPage[map[string]any]{}, fmt.Errorf("orm: cursor pagination on %s needs column orders, not a random order", r.name)
+	if slices.ContainsFunc(r.orders, func(o keysetTerm) bool { return o.col == noColumn }) {
+		return CursorPage[map[string]any]{}, fmt.Errorf(errFmtCursorRandomOrder, r.name)
 	}
 	terms := slices.Clone(r.orders)
 	for i := range terms {
@@ -563,7 +599,9 @@ func (r RowQuery) CursorPaginate(perPage int, cursor string) (CursorPage[map[str
 type rowModel struct{}
 
 // resultName is the key a (possibly qualified) column has in a result row.
-func resultName(col string) string { return col[strings.LastIndexByte(col, '.')+1:] }
+func resultName(col string) string {
+	return col[strings.LastIndex(col, sqltext.QualifierSeparator)+len(sqltext.QualifierSeparator):]
+}
 
 // cursorValue is a row value as a cursor stores it: a time keeps its type
 // (JSON would make it text, which SQLite then compares as text).
@@ -574,7 +612,10 @@ func cursorValue(v any) any {
 	return v
 }
 
-const cursorTime = "$time"
+const (
+	cursorTime       = "$time"
+	cursorTimeFields = 1
+)
 
 // jsonScalar decodes a cursor value into a driver-ready value: integers
 // stay integers and times come back as times.
@@ -587,8 +628,8 @@ func jsonScalar(raw json.RawMessage) (any, error) {
 	}
 	if m, ok := v.(map[string]any); ok {
 		text, isTime := m[cursorTime].(string)
-		if !isTime || len(m) != 1 {
-			return nil, fmt.Errorf("a cursor value cannot be an object: %s", raw)
+		if !isTime || len(m) != cursorTimeFields {
+			return nil, fmt.Errorf(errFmtCursorObject, raw)
 		}
 		return time.Parse(time.RFC3339Nano, text)
 	}
@@ -604,8 +645,8 @@ func jsonScalar(raw json.RawMessage) (any, error) {
 // keyColumn is the key column, qualified when joins could make it
 // ambiguous.
 func (r RowQuery) keyColumn() string {
-	if len(r.joins) > 0 {
-		return r.name + "." + r.key
+	if len(r.joins) > emptyLen {
+		return r.name + sqltext.QualifierSeparator + r.key
 	}
 	return r.key
 }
@@ -644,7 +685,7 @@ func (r RowQuery) chunksByID(ctx context.Context, size int) iter.Seq2[[]map[stri
 		if v := row[r.key]; v != nil {
 			return v, nil
 		}
-		return nil, fmt.Errorf("orm: chunk %s by %s: the rows must include %s", r.name, r.key, r.key)
+		return nil, fmt.Errorf(errFmtChunkKey, r.name, r.key, r.key)
 	})
 }
 
@@ -678,46 +719,46 @@ func (r RowQuery) render(b *SQL, list frag) {
 	if r.err != nil {
 		b.fail(r.err)
 	}
-	b.Write("SELECT ")
+	b.Write(selectKeyword)
 	if r.distinct {
-		b.Write("DISTINCT ")
+		b.Write(distinctKeyword)
 	}
 	switch {
 	case list != nil:
 		list(b)
-	case len(r.selects) == 0:
-		b.Write("*")
+	case len(r.selects) == emptyLen:
+		b.Write(wildcardColumn)
 	default:
 		for i, t := range r.selects {
-			if i > 0 {
-				b.Write(", ")
+			if i > firstIndex {
+				b.Write(sqltext.ListSeparator)
 			}
 			t.build(b)
 		}
 	}
-	b.Write(" FROM ")
+	b.Write(sqltext.From)
 	r.writeTable(b)
 	for _, j := range r.joins {
 		j(b)
 	}
 	r.renderWhere(b)
-	if len(r.groups) > 0 {
-		b.Write(" GROUP BY ")
+	if len(r.groups) > emptyLen {
+		b.Write(groupByKeyword)
 		writeFrags(b, r.groups)
 	}
-	if len(r.having) > 0 {
-		b.Write(" HAVING ")
-		writeJoined(b, " AND ", r.having)
+	if len(r.having) > emptyLen {
+		b.Write(havingKeyword)
+		writeJoined(b, keywordAnd, r.having)
 	}
 	for i, u := range r.unions {
 		branch := u.q
 		branch.lock = rowLock{}
-		writeUnion(b, u.all, i, len(branch.orders) > 0 || branch.limit > 0 || branch.offset > 0, func(b *SQL) { branch.render(b, list) })
+		writeUnion(b, u.all, i, len(branch.orders) > emptyLen || branch.limit > noLimit || branch.offset > noOffset, func(b *SQL) { branch.render(b, list) })
 	}
-	unionResult(b, len(r.unions) > 0, func(b *SQL) {
+	unionResult(b, len(r.unions) > emptyLen, func(b *SQL) {
 		for i, o := range r.orders {
-			b.Write(map[bool]string{true: " ORDER BY ", false: ", "}[i == 0])
-			if len(r.unions) > 0 && o.col != "" {
+			b.Write(map[bool]string{true: sqltext.OrderBy, false: sqltext.ListSeparator}[i == firstIndex])
+			if len(r.unions) > emptyLen && o.col != noColumn {
 				o.e = identExpr(resultName(o.col))
 			}
 			o.write(b)
@@ -739,11 +780,11 @@ func (r RowQuery) renderWhere(b *SQL) {
 	if r.err != nil {
 		b.fail(r.err)
 	}
-	if len(r.where) == 0 {
+	if len(r.where) == emptyLen {
 		return
 	}
-	b.Write(" WHERE ")
-	writeJoined(b, " AND ", r.where)
+	b.Write(sqltext.Where)
+	writeJoined(b, keywordAnd, r.where)
 }
 
 // read runs f on the read pool, or the write pool for a locking read.
@@ -763,7 +804,7 @@ func (r RowQuery) docConn(ctx context.Context) (DocStore, bool, error) {
 func (r RowQuery) plan(method string) (Plan, error) {
 	p, err := r.planOf()
 	if err != nil {
-		return Plan{}, fmt.Errorf("orm: %s on %s: %w", method, r.name, err)
+		return Plan{}, fmt.Errorf(errFmtMethodOnTable, method, r.name, err)
 	}
 	return p, nil
 }
@@ -772,44 +813,44 @@ func (r RowQuery) planOf() (Plan, error) {
 	if r.err != nil {
 		return Plan{}, r.err
 	}
-	if len(r.joins) > 0 {
-		return Plan{}, &ErrNotTranslatable{Reason: "joins"}
+	if len(r.joins) > emptyLen {
+		return Plan{}, &ErrNotTranslatable{Reason: reasonJoins}
 	}
 	if r.distinct {
-		return Plan{}, &ErrNotTranslatable{Reason: "distinct"}
+		return Plan{}, &ErrNotTranslatable{Reason: reasonDistinct}
 	}
-	if len(r.groups) > 0 || len(r.having) > 0 {
-		return Plan{}, &ErrNotTranslatable{Reason: "groupBy / having"}
+	if len(r.groups) > emptyLen || len(r.having) > emptyLen {
+		return Plan{}, &ErrNotTranslatable{Reason: reasonGroupBy}
 	}
-	if len(r.unions) > 0 {
-		return Plan{}, &ErrNotTranslatable{Reason: "unions"}
+	if len(r.unions) > emptyLen {
+		return Plan{}, &ErrNotTranslatable{Reason: reasonUnions}
 	}
 	if r.lock.mode != NoLock {
-		return Plan{}, &ErrNotTranslatable{Reason: "row locks"}
+		return Plan{}, &ErrNotTranslatable{Reason: reasonRowLocks}
 	}
 	if r.badNode {
-		return Plan{}, &ErrNotTranslatable{Reason: "a raw or SQL-specific condition (whereRaw)"}
+		return Plan{}, &ErrNotTranslatable{Reason: reasonRowRawCondition}
 	}
 	if r.source != nil {
-		return Plan{}, &ErrNotTranslatable{Reason: "a raw table source (FromRaw)"}
+		return Plan{}, &ErrNotTranslatable{Reason: reasonRawSource}
 	}
 	p := Plan{Table: r.name, Key: r.key, Limit: r.limit, Offset: r.offset}
 	for _, o := range r.orders {
-		if o.col == "" {
-			return Plan{}, &ErrNotTranslatable{Reason: "random order"}
+		if o.col == noColumn {
+			return Plan{}, &ErrNotTranslatable{Reason: reasonRandomOrder}
 		}
 		p.Orders = append(p.Orders, PlanOrder{Column: unqualified(o.col, r.name), Desc: o.desc, Nulls: o.nulls})
 	}
 	for _, t := range r.selects {
-		if t.col == "" {
-			return Plan{}, &ErrNotTranslatable{Reason: "raw or computed selects"}
+		if t.col == noColumn {
+			return Plan{}, &ErrNotTranslatable{Reason: reasonComputedSelects}
 		}
-		if t.alias != "" {
-			return Plan{}, &ErrNotTranslatable{Reason: "column aliases"}
+		if t.alias != noAlias {
+			return Plan{}, &ErrNotTranslatable{Reason: reasonColumnAliases}
 		}
 		p.Columns = append(p.Columns, unqualified(t.col, r.name))
 	}
-	if len(r.nodes) > 0 {
+	if len(r.nodes) > emptyLen {
 		p.Where = unqualifiedNode(Composite{Parts: r.nodes}, r.name)
 		if err := checkSameTable(p.Where, r.name); err != nil {
 			return Plan{}, err
@@ -824,13 +865,13 @@ func (r RowQuery) Get() ([]map[string]any, error) {
 	if ds, ok, err := r.docConn(ctx); err != nil {
 		return nil, err
 	} else if ok {
-		p, err := r.plan("query")
+		p, err := r.plan(docOpQuery)
 		if err != nil {
 			return nil, err
 		}
 		start := time.Now()
 		docs, err := ds.FindDocs(ctx, p)
-		emitDoc(r.connName(), "find", p, time.Since(start), err)
+		emitDoc(r.connName(), docOpFind, p, time.Since(start), err)
 		return docs, err
 	}
 	rows, err := r.read(ctx, func(b *SQL) { r.render(b, nil) })
@@ -852,7 +893,7 @@ func (r RowQuery) Find(id any) (map[string]any, error) {
 // ErrMultipleRecords for more.
 func (r RowQuery) Sole() (map[string]any, error) {
 	ctx := r.context()
-	return sole(r.Limit(2).WithContext(ctx).Get())
+	return sole(r.Limit(soleProbe).WithContext(ctx).Get())
 }
 
 // Value returns col of the first row (value()), or ErrNotFound; ValueCol
@@ -868,19 +909,19 @@ func (r RowQuery) Value(col string) (any, error) {
 
 func (r RowQuery) ValueCol[M any, K comparable, V any](c Column[M, K, V]) (V, error) {
 	ctx := r.context()
-	vs, err := r.Limit(1).WithContext(ctx).PluckCol(c)
-	if err != nil || len(vs) == 0 {
+	vs, err := r.Limit(oneRow).WithContext(ctx).PluckCol(c)
+	if err != nil || len(vs) == emptyLen {
 		var zero V
 		return zero, cmp.Or(err, ErrNotFound)
 	}
-	return vs[0], nil
+	return vs[firstIndex], nil
 }
 
 // InsertUsing inserts the rows sub selects into cols (insertUsing).
 func (r RowQuery) InsertUsing(cols []string, sub RowQuery) (int64, error) {
 	ctx := r.context()
-	if err := r.writable("insert"); err != nil {
-		return 0, err
+	if err := r.writable(methodInsert); err != nil {
+		return noCount, err
 	}
 	return insertUsing(ctx, r.connName(), r.name, cols, func(b *SQL) { sub.render(b, nil) })
 }
@@ -895,11 +936,11 @@ func (r RowQuery) Explain() ([]map[string]any, error) {
 // First returns the first row or ErrNotFound.
 func (r RowQuery) First() (map[string]any, error) {
 	ctx := r.context()
-	rows, err := r.Limit(1).WithContext(ctx).Get()
-	if err != nil || len(rows) == 0 {
+	rows, err := r.Limit(oneRow).WithContext(ctx).Get()
+	if err != nil || len(rows) == emptyLen {
 		return nil, cmp.Or(err, ErrNotFound)
 	}
-	return rows[0], nil
+	return rows[firstIndex], nil
 }
 
 // Pluck returns one column per row.
@@ -927,7 +968,7 @@ func (r RowQuery) PluckCol[M any, K comparable, V any](c Column[M, K, V]) ([]V, 
 	out := make([]V, len(rows))
 	for i, row := range rows {
 		if err := (nullable{&out[i]}).Scan(row[c.name]); err != nil {
-			return nil, fmt.Errorf("orm: pluck %s from %s: %w", c.name, r.name, err)
+			return nil, fmt.Errorf(errFmtPluck, c.name, r.name, err)
 		}
 	}
 	return out, nil
@@ -938,31 +979,31 @@ func (r RowQuery) PluckCol[M any, K comparable, V any](c Column[M, K, V]) ([]V, 
 func (r RowQuery) Count() (int64, error) {
 	ctx := r.context()
 	if ds, ok, err := r.docConn(ctx); err != nil {
-		return 0, err
+		return noCount, err
 	} else if ok {
-		p, err := r.plan("count")
+		p, err := r.plan(docOpCount)
 		if err != nil {
-			return 0, err
+			return noCount, err
 		}
 		start := time.Now()
 		n, err := ds.CountDocs(ctx, p)
-		emitDoc(r.connName(), "count", p, time.Since(start), err)
+		emitDoc(r.connName(), docOpCount, p, time.Since(start), err)
 		return n, err
 	}
-	r.orders, r.limit, r.offset = nil, 0, 0
-	if r.distinct || len(r.groups) > 0 || len(r.unions) > 0 {
+	r.orders, r.limit, r.offset = nil, noLimit, noOffset
+	if r.distinct || len(r.groups) > emptyLen || len(r.unions) > emptyLen {
 		var list frag
-		if len(r.selects) == 0 && len(r.groups) > 0 {
+		if len(r.selects) == emptyLen && len(r.groups) > emptyLen {
 			list = func(b *SQL) { writeFrags(b, r.groups) }
 		}
 		return scalarOn[int64](ctx, r.connName(), func(b *SQL) {
-			b.Write("SELECT COUNT(*) FROM (")
+			b.Write(countFromOpen)
 			r.render(b, list)
-			b.Write(") AS ")
-			b.Ident("aggregate")
+			b.Write(sqltext.CloseParen, sqltext.As)
+			b.Ident(aggregateAlias)
 		})
 	}
-	return rowScalar[int64](ctx, r, func(b *SQL) { b.Write("COUNT(*)") })
+	return rowScalar[int64](ctx, r, func(b *SQL) { b.Write(countAll) })
 }
 
 // Sum, Avg, Min and Max aggregate a column; the result type is chosen at
@@ -1013,7 +1054,7 @@ func (r RowQuery) MaxCol[M any, K comparable, V any](c Column[M, K, V]) (V, erro
 func rowAggregate[V any](ctx context.Context, r RowQuery, agg Aggregate, c QualifiedColumn) (V, error) {
 	var zero V
 	method := strings.ToLower(agg.String())
-	r.orders, r.limit, r.offset, r.distinct = nil, 0, 0, false
+	r.orders, r.limit, r.offset, r.distinct = nil, noLimit, noOffset, false
 	if ds, ok, err := r.docConn(ctx); err != nil {
 		return zero, err
 	} else if ok {
@@ -1024,12 +1065,12 @@ func rowAggregate[V any](ctx context.Context, r RowQuery, agg Aggregate, c Quali
 		p.Columns = nil
 		return aggregateDocs[V](ctx, ds, r.connName(), p, agg, c.Name())
 	}
-	if len(r.groups) > 0 {
-		return zero, fmt.Errorf("orm: %s on %s: a grouped query has one value per group; select it with SelectCols(orm.%s(...).As(name)) and Get",
-			method, r.name, agg.String()[:1]+method[1:])
+	if len(r.groups) > emptyLen {
+		return zero, fmt.Errorf(errFmtGroupedAggregate,
+			method, r.name, agg.String()[:initialLen]+method[initialLen:])
 	}
-	if len(r.unions) > 0 {
-		return zero, fmt.Errorf("orm: %s on %s: aggregate the union in SQL (SelectRaw over a subquery) or Get its rows", method, r.name)
+	if len(r.unions) > emptyLen {
+		return zero, fmt.Errorf(errFmtUnionAggregate, method, r.name)
 	}
 	v, err := optionalOn[V](ctx, r.connName(), func(b *SQL) { r.render(b, func(b *SQL) { agg.build(b, c) }) })
 	if err != nil {
@@ -1048,10 +1089,10 @@ func (r RowQuery) Exists() (bool, error) {
 	if _, ok, err := r.docConn(ctx); err != nil {
 		return false, err
 	} else if ok {
-		rows, err := r.Limit(1).WithContext(ctx).Get()
-		return len(rows) > 0, err
+		rows, err := r.Limit(oneRow).WithContext(ctx).Get()
+		return len(rows) > emptyLen, err
 	}
-	rows, err := r.read(ctx, func(b *SQL) { r.Limit(1).render(b, selectOne) })
+	rows, err := r.read(ctx, func(b *SQL) { r.Limit(oneRow).render(b, selectOne) })
 	if err != nil {
 		return false, err
 	}
@@ -1068,21 +1109,21 @@ func (r RowQuery) DoesntExist() (bool, error) {
 // Insert inserts the given rows as-is.
 func (r RowQuery) Insert(ms ...map[string]any) error {
 	ctx := r.context()
-	return r.insertRows(ctx, "insert", mapRows(ms), conflict{})
+	return r.insertRows(ctx, methodInsert, mapRows(ms), conflict{})
 }
 
 // InsertCols inserts one row from typed assignments:
 // InsertCols(Users.Name.Set("Ada"), Users.Email.Set("ada@example.com")).
 func (r RowQuery) InsertCols[M any](sets ...Assignment[M]) error {
 	ctx := r.context()
-	return r.insertRows(ctx, "insert", [][]colSet{colSets(sets)}, conflict{})
+	return r.insertRows(ctx, methodInsert, [][]colSet{colSets(sets)}, conflict{})
 }
 
 // InsertOrIgnore inserts rows, skipping any that violate a unique
 // constraint (on a document store: whose key, see WithKey, exists).
 func (r RowQuery) InsertOrIgnore(ms ...map[string]any) error {
 	ctx := r.context()
-	return r.insertRows(ctx, "insertOrIgnore", mapRows(ms), conflict{kind: conflictIgnore})
+	return r.insertRows(ctx, methodInsertOrIgnore, mapRows(ms), conflict{kind: conflictIgnore})
 }
 
 // Upsert inserts rows, or updates the update columns (default: every
@@ -1091,14 +1132,14 @@ func (r RowQuery) InsertOrIgnore(ms ...map[string]any) error {
 func (r RowQuery) Upsert(ms []map[string]any, uniqueBy []string, update ...string) error {
 	ctx := r.context()
 	rows := mapRows(ms)
-	if len(update) == 0 {
+	if len(update) == emptyLen {
 		update = slices.DeleteFunc(rowColumns(rows), func(c string) bool { return slices.Contains(uniqueBy, c) })
 	}
-	return r.insertRows(ctx, "upsert", rows, conflict{kind: conflictUpdate, uniqueBy: uniqueBy, update: update})
+	return r.insertRows(ctx, methodUpsert, rows, conflict{kind: conflictUpdate, uniqueBy: uniqueBy, update: update})
 }
 
 func (r RowQuery) insertRows(ctx context.Context, method string, rows [][]colSet, c conflict) error {
-	if len(rows) == 0 {
+	if len(rows) == emptyLen {
 		return nil
 	}
 	if err := r.writable(method); err != nil {
@@ -1110,7 +1151,7 @@ func (r RowQuery) insertRows(ctx context.Context, method string, rows [][]colSet
 		docs := make([]map[string]any, len(rows))
 		for i, row := range rows {
 			if docs[i], err = docFields(row); err != nil {
-				return fmt.Errorf("orm: %s on %s: %w", method, r.name, err)
+				return fmt.Errorf(errFmtMethodOnTable, method, r.name, err)
 			}
 		}
 		return c.storeDocs(ctx, ds, r.connName(), r.name, docs, r.key)
@@ -1124,12 +1165,12 @@ func (r RowQuery) insertRows(ctx context.Context, method string, rows [][]colSet
 // generate no keys, so it has no document-store form.
 func (r RowQuery) InsertGetID(m map[string]any) (int64, error) {
 	ctx := r.context()
-	if err := r.writable("insert"); err != nil {
-		return 0, err
+	if err := r.writable(methodInsert); err != nil {
+		return noID, err
 	}
 	row := [][]colSet{mapSets(m)}
 	cols := rowColumns(row)
-	return insertGetID(ctx, r.connName(), r.name, r.key, func(b *SQL) { writeInsert(b, "INSERT", r.name, cols, row) })
+	return insertGetID(ctx, r.connName(), r.name, r.key, func(b *SQL) { writeInsert(b, insertVerb, r.name, cols, row) })
 }
 
 func mapRows(ms []map[string]any) [][]colSet {
@@ -1142,7 +1183,7 @@ func mapRows(ms []map[string]any) [][]colSet {
 
 // mapSets is m as column sets in column order, so generated SQL is stable.
 func mapSets(m map[string]any) []colSet {
-	sets := make([]colSet, 0, len(m))
+	sets := make([]colSet, emptyLen, len(m))
 	for _, c := range sortedKeys(m) {
 		sets = append(sets, colSet{col: c, raw: m[c]})
 	}
@@ -1167,7 +1208,7 @@ func alignRows(cols []string, rows [][]colSet) [][]colSet {
 	for i, row := range rows {
 		out := make([]colSet, len(cols))
 		for j, c := range cols {
-			if k := slices.IndexFunc(row, func(s colSet) bool { return s.col == c }); k >= 0 {
+			if k := slices.IndexFunc(row, func(s colSet) bool { return s.col == c }); k != notFound {
 				out[j] = row[k]
 			} else {
 				out[j] = colSet{col: c}
@@ -1212,18 +1253,18 @@ func (r RowQuery) Decrement[V Number](col string, by V) (int64, error) {
 }
 
 func (r RowQuery) update(ctx context.Context, sets []colSet) (int64, error) {
-	if len(sets) == 0 {
-		return 0, fmt.Errorf("orm: update on %s: no columns to set", r.name)
+	if len(sets) == emptyLen {
+		return noCount, fmt.Errorf(errFmtNoColumnsToSet, r.name)
 	}
-	if err := r.writable("update"); err != nil {
-		return 0, err
+	if err := r.writable(docOpUpdate); err != nil {
+		return noCount, err
 	}
 	if ds, ok, err := r.docConn(ctx); err != nil {
-		return 0, err
+		return noCount, err
 	} else if ok {
-		p, err := r.plan("update")
+		p, err := r.plan(docOpUpdate)
 		if err != nil {
-			return 0, err
+			return noCount, err
 		}
 		return updateDocs(ctx, ds, r.connName(), p, sets)
 	}
@@ -1250,7 +1291,7 @@ func (r RowQuery) UpdateOrInsert(attrs, values map[string]any) error {
 		maps.Copy(merged, values)
 		return r.WithContext(ctx).Insert(merged)
 	}
-	if len(values) == 0 {
+	if len(values) == emptyLen {
 		return nil
 	}
 	_, err = match.WithContext(ctx).Update(values)
@@ -1260,15 +1301,15 @@ func (r RowQuery) UpdateOrInsert(attrs, values map[string]any) error {
 // Delete removes every matching row and reports how many went.
 func (r RowQuery) Delete() (int64, error) {
 	ctx := r.context()
-	if err := r.writable("delete"); err != nil {
-		return 0, err
+	if err := r.writable(docOpDelete); err != nil {
+		return noCount, err
 	}
 	if ds, ok, err := r.docConn(ctx); err != nil {
-		return 0, err
+		return noCount, err
 	} else if ok {
-		p, err := r.plan("delete")
+		p, err := r.plan(docOpDelete)
 		if err != nil {
-			return 0, err
+			return noCount, err
 		}
 		return deleteDocs(ctx, ds, r.connName(), p)
 	}
@@ -1277,7 +1318,7 @@ func (r RowQuery) Delete() (int64, error) {
 }
 
 func (r RowQuery) mutationWhere() frag {
-	if r.limit == 0 && r.offset == 0 {
+	if r.limit == noLimit && r.offset == noOffset {
 		return r.renderWhere
 	}
 	return keyedWhere(r.key, func(b *SQL) { r.render(b, identExpr(r.keyColumn()).build) })

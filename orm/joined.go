@@ -1,6 +1,15 @@
 package orm
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/stubbedev/storm/internal/sqltext"
+)
+
+const (
+	errFmtJoinedSelf    = "orm: Joined of %s with itself needs a table alias; select the joined columns with AddSelectAs instead"
+	errFmtJoinedNoJoins = "orm: Joined on %s: the query joins no table"
+)
 
 // Pair is one row of a join as both its models: Left from the query's own
 // table, Right from the joined one, nil where a LEFT JOIN found no row.
@@ -24,22 +33,22 @@ type Pair[L, R any] struct {
 func Joined[L any, LK comparable, R any, RK comparable](q Query[L, LK], right *Table[R, RK]) ([]Pair[L, R], error) {
 	ctx := q.context()
 	if right.Name == q.table.Name {
-		return nil, fmt.Errorf("orm: Joined of %s with itself needs a table alias; select the joined columns with AddSelectAs instead", right.Name)
+		return nil, fmt.Errorf(errFmtJoinedSelf, right.Name)
 	}
 	q = q.prepared()
 	if _, doc, err := q.docstore(ctx); err != nil {
 		return nil, err
 	} else if doc {
-		return nil, &ErrNotTranslatable{Reason: "joins"}
+		return nil, &ErrNotTranslatable{Reason: reasonJoins}
 	}
-	if len(q.joins) == 0 {
-		return nil, fmt.Errorf("orm: Joined on %s: the query joins no table", q.table.Name)
+	if len(q.joins) == emptyLen {
+		return nil, fmt.Errorf(errFmtJoinedNoJoins, q.table.Name)
 	}
 	rows, err := q.query(ctx, func(b *SQL) {
 		q.renderSelect(b, func(b *SQL) {
 			q.renderColumns(b)
 			for _, c := range right.Columns {
-				b.Write(", ")
+				b.Write(sqltext.ListSeparator)
 				b.Col(right.Name, c)
 			}
 		})
@@ -65,7 +74,7 @@ func Joined[L any, LK comparable, R any, RK comparable](q Query[L, LK], right *T
 	var zero Pair[L, R]
 	for rows.Next() {
 		pairs = append(pairs, zero)
-		p := &pairs[len(pairs)-1]
+		p := &pairs[len(pairs)-lastElement]
 		r := new(R)
 		found = false
 		left.bind(&p.Left)

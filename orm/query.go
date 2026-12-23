@@ -10,6 +10,50 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/stubbedev/storm/internal/sqltext"
+)
+
+const (
+	noLimit         = 0
+	noOffset        = 0
+	firstPage       = 1
+	firstUnionIndex = 1
+)
+
+const (
+	innerJoin        = "JOIN"
+	leftJoin         = "LEFT JOIN"
+	rightJoin        = "RIGHT JOIN"
+	crossJoin        = "CROSS JOIN"
+	lateralOpen      = " LATERAL ("
+	onTrue           = " ON TRUE"
+	derivedTableEnd  = ") AS "
+	selectKeyword    = "SELECT "
+	distinctKeyword  = "DISTINCT "
+	unionAll         = " UNION ALL "
+	unionDistinct    = " UNION DISTINCT "
+	unionKeyword     = " UNION "
+	selectAllFrom    = "SELECT * FROM ("
+	unionBranchAlias = "union_%d"
+	fromOpen         = " FROM ("
+	rowNumberOver    = ", ROW_NUMBER() OVER (PARTITION BY "
+	greaterThan      = " > "
+	atMost           = " <= "
+	groupByKeyword   = " GROUP BY "
+	havingKeyword    = " HAVING "
+	errPrefix        = "orm: "
+	querySQLIndent   = "\n  "
+)
+
+const (
+	errFmtNoPrimaryKey     = "orm: %s has no primary key to look up by"
+	errNilContext          = "orm: WithContext(nil); pass context.Background() for no transaction or deadline"
+	errFmtNoLateralJoins   = "orm: %s has no lateral joins; select from a correlated subquery instead"
+	errFmtNoCreatedAt      = "orm: Latest or Oldest on %s needs a column: the table maintains no created-at column"
+	errFmtLimitNotPositive = "orm: Limit(%d): a limit must be positive"
+	errFmtNegativeOffset   = "orm: Offset(%d): an offset cannot be negative"
+	errFmtNoAggregateValue = "orm: %s on %s: no value to aggregate: %w"
 )
 
 // Query is an immutable query builder for model M; every method returns a
@@ -78,7 +122,7 @@ func (q Query[M, K]) Where(conds ...Cond[M]) Query[M, K] {
 
 // OrWhere ORs the given conditions (ANDed together) with everything so far.
 func (q Query[M, K]) OrWhere(conds ...Cond[M]) Query[M, K] {
-	if len(q.where) == 0 {
+	if len(q.where) == emptyLen {
 		return q.Where(conds...)
 	}
 	q.where = []Cond[M]{Or(And(q.where...), And(conds...))}
@@ -98,13 +142,13 @@ func (q Query[M, K]) WhereOf[O any](conds ...Cond[O]) Query[M, K] {
 }
 
 // WhereKey filters by primary key.
-func (q Query[M, K]) WhereKey(ids ...K) Query[M, K] { return q.keyIn("IN", ids) }
+func (q Query[M, K]) WhereKey(ids ...K) Query[M, K] { return q.keyIn(inOp, ids) }
 
-func (q Query[M, K]) WhereKeyNot(ids ...K) Query[M, K] { return q.keyIn("NOT IN", ids) }
+func (q Query[M, K]) WhereKeyNot(ids ...K) Query[M, K] { return q.keyIn(notInOp, ids) }
 
 func (q Query[M, K]) keyIn(op string, ids []K) Query[M, K] {
-	if q.table.PrimaryKey == "" {
-		q.err = cmp.Or(q.err, fmt.Errorf("orm: %s has no primary key to look up by", q.table.Name))
+	if q.table.PrimaryKey == noColumn {
+		q.err = cmp.Or(q.err, fmt.Errorf(errFmtNoPrimaryKey, q.table.Name))
 		return q
 	}
 	return q.Where(q.table.keyColumn().in(op, ids))
@@ -124,7 +168,7 @@ func (b bound) context() context.Context {
 
 func boundTo(ctx context.Context) bound {
 	if ctx == nil {
-		panic("orm: WithContext(nil); pass context.Background() for no transaction or deadline")
+		panic(errNilContext)
 	}
 	return bound{ctx}
 }
@@ -187,22 +231,22 @@ func (q Query[M, K]) AddSelectAs[V any](into Column[M, K, V], e ValueExpr[V]) Qu
 func (q Query[M, K]) Distinct() Query[M, K] { q.distinct = true; return q }
 
 func (q Query[M, K]) Join[O any](t TableRef[O], on ...Cond[O]) Query[M, K] {
-	q.joins = append(slices.Clip(q.joins), joinOn("JOIN", t, on))
+	q.joins = append(slices.Clip(q.joins), joinOn(innerJoin, t, on))
 	return q
 }
 
 func (q Query[M, K]) LeftJoin[O any](t TableRef[O], on ...Cond[O]) Query[M, K] {
-	q.joins = append(slices.Clip(q.joins), joinOn("LEFT JOIN", t, on))
+	q.joins = append(slices.Clip(q.joins), joinOn(leftJoin, t, on))
 	return q
 }
 
 func (q Query[M, K]) RightJoin[O any](t TableRef[O], on ...Cond[O]) Query[M, K] {
-	q.joins = append(slices.Clip(q.joins), joinOn("RIGHT JOIN", t, on))
+	q.joins = append(slices.Clip(q.joins), joinOn(rightJoin, t, on))
 	return q
 }
 
 func (q Query[M, K]) CrossJoin[O any](t TableRef[O]) Query[M, K] {
-	q.joins = append(slices.Clip(q.joins), joinOn[O]("CROSS JOIN", t, nil))
+	q.joins = append(slices.Clip(q.joins), joinOn[O](crossJoin, t, nil))
 	return q
 }
 
@@ -210,10 +254,10 @@ func (q Query[M, K]) CrossJoin[O any](t TableRef[O]) Query[M, K] {
 func joinOn[O any](kind string, t TableRef[O], on []Cond[O]) frag {
 	name := t.tableRef().Name
 	return func(b *SQL) {
-		b.Write(" ", kind, " ")
+		b.Write(sqltext.Space, kind, sqltext.Space)
 		b.Ident(name)
-		if len(on) > 0 {
-			b.Write(" ON ")
+		if len(on) > emptyLen {
+			b.Write(sqltext.On)
 			And(on...).f(b)
 		}
 	}
@@ -222,21 +266,21 @@ func joinOn[O any](kind string, t TableRef[O], on []Cond[O]) frag {
 // JoinSub joins a subquery under alias; on conditions use the subquery's
 // model columns, which are rendered against the alias (joinSub).
 func (q Query[M, K]) JoinSub[O any, OK comparable](sub Query[O, OK], alias string, on ...Cond[O]) Query[M, K] {
-	return q.joinSub("JOIN", sub, alias, on)
+	return q.joinSub(innerJoin, sub, alias, on)
 }
 
 func (q Query[M, K]) LeftJoinSub[O any, OK comparable](sub Query[O, OK], alias string, on ...Cond[O]) Query[M, K] {
-	return q.joinSub("LEFT JOIN", sub, alias, on)
+	return q.joinSub(leftJoin, sub, alias, on)
 }
 
 func (q Query[M, K]) joinSub[O any, OK comparable](kind string, sub Query[O, OK], alias string, on []Cond[O]) Query[M, K] {
 	q.joins = append(slices.Clip(q.joins), func(b *SQL) {
-		b.Write(" ", kind, " (")
+		b.Write(sqltext.Space, kind, sqltext.Space+sqltext.OpenParen)
 		sub.renderSelect(b, nil)
-		b.Write(") AS ")
+		b.Write(derivedTableEnd)
 		b.Ident(alias)
-		if len(on) > 0 {
-			b.Write(" ON ")
+		if len(on) > emptyLen {
+			b.Write(sqltext.On)
 			b.withAlias(sub.table.Name, alias, And(on...).f)
 		}
 	})
@@ -248,26 +292,26 @@ func (q Query[M, K]) joinSub[O any, OK comparable](kind string, sub Query[O, OK]
 // posts. Read its columns with Column.From(alias). Postgres, MySQL 8.0.14+
 // and DuckDB have lateral joins; elsewhere the query fails.
 func (q Query[M, K]) JoinLateral[O any, OK comparable](sub Query[O, OK], alias string) Query[M, K] {
-	return q.joinLateral("JOIN", sub, alias)
+	return q.joinLateral(innerJoin, sub, alias)
 }
 
 // LeftJoinLateral is JoinLateral keeping outer rows the subquery has no
 // rows for.
 func (q Query[M, K]) LeftJoinLateral[O any, OK comparable](sub Query[O, OK], alias string) Query[M, K] {
-	return q.joinLateral("LEFT JOIN", sub, alias)
+	return q.joinLateral(leftJoin, sub, alias)
 }
 
 func (q Query[M, K]) joinLateral[O any, OK comparable](kind string, sub Query[O, OK], alias string) Query[M, K] {
 	q.joins = append(slices.Clip(q.joins), func(b *SQL) {
 		if l, ok := b.Dialect.(lateralJoins); !ok || !l.lateralJoins() {
-			b.fail(fmt.Errorf("orm: %s has no lateral joins; select from a correlated subquery instead", b.Dialect.Name()))
+			b.fail(fmt.Errorf(errFmtNoLateralJoins, b.Dialect.Name()))
 			return
 		}
-		b.Write(" ", kind, " LATERAL (")
+		b.Write(sqltext.Space, kind, lateralOpen)
 		sub.renderSelect(b, nil)
-		b.Write(") AS ")
+		b.Write(derivedTableEnd)
 		b.Ident(alias)
-		b.Write(" ON TRUE")
+		b.Write(onTrue)
 	})
 	return q
 }
@@ -291,7 +335,7 @@ func (q Query[M, K]) Having(conds ...Cond[M]) Query[M, K] {
 }
 
 func (q Query[M, K]) OrHaving(conds ...Cond[M]) Query[M, K] {
-	if len(q.having) == 0 {
+	if len(q.having) == emptyLen {
 		return q.Having(conds...)
 	}
 	q.having = []Cond[M]{Or(And(q.having...), And(conds...))}
@@ -322,10 +366,10 @@ func (q Query[M, K]) Latest(cols ...AnyColumn[M]) Query[M, K] { return q.byTimes
 func (q Query[M, K]) Oldest(cols ...AnyColumn[M]) Query[M, K] { return q.byTimestamp(false, cols) }
 
 func (q Query[M, K]) byTimestamp(desc bool, cols []AnyColumn[M]) Query[M, K] {
-	dir := map[bool]string{true: " DESC", false: " ASC"}[desc]
-	if len(cols) == 0 {
-		if q.table.CreatedAt == "" {
-			q.err = cmp.Or(q.err, fmt.Errorf("orm: Latest or Oldest on %s needs a column: the table maintains no created-at column", q.table.Name))
+	dir := map[bool]string{true: keywordDesc, false: keywordAsc}[desc]
+	if len(cols) == emptyLen {
+		if q.table.CreatedAt == noColumn {
+			q.err = cmp.Or(q.err, fmt.Errorf(errFmtNoCreatedAt, q.table.Name))
 			return q
 		}
 		cols = []AnyColumn[M]{tableColumn[M, K]{q.table, q.table.CreatedAt}}
@@ -362,7 +406,7 @@ func (q Query[M, K]) Skip(n int) Query[M, K] { return q.Offset(n) }
 
 // ForPage sets limit/offset for a 1-based page number.
 func (q Query[M, K]) ForPage(page, perPage int) Query[M, K] {
-	return q.Limit(perPage).Offset(max(page-1, 0) * perPage)
+	return q.Limit(perPage).Offset(max(page-firstPage, noOffset) * perPage)
 }
 
 func (q Query[M, K]) Union(other Query[M, K]) Query[M, K]    { return q.union(false, other) }
@@ -466,7 +510,7 @@ func (q Query[M, K]) allColumns() []AnyColumn[M] {
 
 // dests are the column names scanned from each row, in select order.
 func (q Query[M, K]) dests() []string {
-	if q.selects == nil && len(q.extras) == 0 {
+	if q.selects == nil && len(q.extras) == emptyLen {
 		return q.table.Columns
 	}
 	var names []string
@@ -485,7 +529,7 @@ func (q Query[M, K]) dests() []string {
 
 func (q Query[M, K]) renderSelect(b *SQL, list frag) {
 	q = q.prepared()
-	if q.alias != "" {
+	if q.alias != noAlias {
 		b.withAlias(q.table.Name, q.alias, func(b *SQL) { q.renderBody(b, list) })
 		return
 	}
@@ -500,9 +544,9 @@ func (q Query[M, K]) renderBody(b *SQL, list frag) {
 		q.renderPerParent(b)
 		return
 	}
-	b.Write("SELECT ")
+	b.Write(selectKeyword)
 	if q.distinct {
-		b.Write("DISTINCT ")
+		b.Write(distinctKeyword)
 	}
 	if list != nil {
 		list(b)
@@ -512,14 +556,14 @@ func (q Query[M, K]) renderBody(b *SQL, list frag) {
 	q.renderFrom(b)
 	for i, u := range q.unions {
 		m := u.q.prepared()
-		writeUnion(b, u.all, i, len(m.orders) > 0 || m.limit > 0 || m.offset > 0, func(b *SQL) { m.renderBody(b, list) })
+		writeUnion(b, u.all, i, len(m.orders) > emptyLen || m.limit > noLimit || m.offset > noOffset, func(b *SQL) { m.renderBody(b, list) })
 	}
-	if len(q.orders) > 0 {
-		unionResult(b, len(q.unions) > 0, func(b *SQL) {
-			b.Write(" ORDER BY ")
+	if len(q.orders) > emptyLen {
+		unionResult(b, len(q.unions) > emptyLen, func(b *SQL) {
+			b.Write(sqltext.OrderBy)
 			for i, o := range q.orders {
-				if i > 0 {
-					b.Write(", ")
+				if i > firstIndex {
+					b.Write(sqltext.ListSeparator)
 				}
 				o.f(b)
 			}
@@ -530,17 +574,17 @@ func (q Query[M, K]) renderBody(b *SQL, list frag) {
 }
 
 func limitErr(n int) error {
-	if n > 0 {
+	if n > noLimit {
 		return nil
 	}
-	return fmt.Errorf("orm: Limit(%d): a limit must be positive", n)
+	return fmt.Errorf(errFmtLimitNotPositive, n)
 }
 
 func offsetErr(n int) error {
-	if n >= 0 {
+	if n >= noOffset {
 		return nil
 	}
-	return fmt.Errorf("orm: Offset(%d): an offset cannot be negative", n)
+	return fmt.Errorf(errFmtNegativeOffset, n)
 }
 
 // writeUnion appends branch as the i-th union branch. A branch with its
@@ -550,20 +594,20 @@ func writeUnion(b *SQL, all bool, i int, limited bool, branch frag) {
 	_, explicit := b.Dialect.(interface{ explicitUnionDistinct() })
 	switch {
 	case all:
-		b.Write(" UNION ALL ")
+		b.Write(unionAll)
 	case explicit:
-		b.Write(" UNION DISTINCT ")
+		b.Write(unionDistinct)
 	default:
-		b.Write(" UNION ")
+		b.Write(unionKeyword)
 	}
 	if !limited {
 		branch(b)
 		return
 	}
-	b.Write("SELECT * FROM (")
+	b.Write(selectAllFrom)
 	branch(b)
-	b.Write(") AS ")
-	b.Ident(fmt.Sprintf("union_%d", i+1))
+	b.Write(derivedTableEnd)
+	b.Ident(fmt.Sprintf(unionBranchAlias, i+firstUnionIndex))
 }
 
 // unionResult renders f, the union-level ORDER BY, with unqualified
@@ -582,53 +626,53 @@ func unionResult(b *SQL, union bool, f frag) {
 func (q Query[M, K]) renderPerParent(b *SQL) {
 	const row, alias = "per_parent_row", "per_parent"
 	inner := q
-	inner.perParent, inner.orders, inner.limit, inner.offset = nil, nil, 0, 0
+	inner.perParent, inner.orders, inner.limit, inner.offset = nil, nil, noLimit, noOffset
 	orders := q.orders
-	if len(orders) == 0 {
+	if len(orders) == emptyLen {
 		orders = []Order[M]{q.table.keyOrder()}
 	}
 	writeOrders := func(b *SQL) {
 		for i, o := range orders {
-			if i > 0 {
-				b.Write(", ")
+			if i > firstIndex {
+				b.Write(sqltext.ListSeparator)
 			}
 			o.f(b)
 		}
 	}
-	b.Write("SELECT ")
+	b.Write(selectKeyword)
 	for i, c := range q.persistedColumns() {
-		if i > 0 {
-			b.Write(", ")
+		if i > firstIndex {
+			b.Write(sqltext.ListSeparator)
 		}
 		b.Ident(alias)
-		b.Write(".")
+		b.Write(sqltext.QualifierSeparator)
 		b.Ident(c)
 	}
 	for _, e := range q.extras {
-		b.Write(", ")
+		b.Write(sqltext.ListSeparator)
 		b.Ident(e.dest)
 	}
-	b.Write(" FROM (")
+	b.Write(fromOpen)
 	inner.renderBody(b, func(b *SQL) {
 		inner.renderColumns(b)
-		b.Write(", ROW_NUMBER() OVER (PARTITION BY ")
+		b.Write(rowNumberOver)
 		q.perParent.build(b)
-		b.Write(" ORDER BY ")
+		b.Write(sqltext.OrderBy)
 		writeOrders(b)
-		b.Write(") AS ")
+		b.Write(derivedTableEnd)
 		b.Ident(row)
 	})
-	b.Write(") AS ")
+	b.Write(derivedTableEnd)
 	b.Ident(alias)
-	b.Write(" WHERE ")
+	b.Write(sqltext.Where)
 	b.Ident(row)
-	b.Write(" > ", strconv.Itoa(q.offset))
-	if q.limit > 0 {
-		b.Write(" AND ")
+	b.Write(greaterThan, strconv.Itoa(q.offset))
+	if q.limit > noLimit {
+		b.Write(keywordAnd)
 		b.Ident(row)
-		b.Write(" <= ", strconv.Itoa(q.offset+q.limit))
+		b.Write(atMost, strconv.Itoa(q.offset+q.limit))
 	}
-	b.Write(" ORDER BY ")
+	b.Write(sqltext.OrderBy)
 	b.Ident(row)
 }
 
@@ -641,10 +685,10 @@ func (q Query[M, K]) persistedColumns() []string {
 }
 
 func (q Query[M, K]) renderColumns(b *SQL) {
-	i := 0
+	i := firstIndex
 	sep := func() {
-		if i > 0 {
-			b.Write(", ")
+		if i > firstIndex {
+			b.Write(sqltext.ListSeparator)
 		}
 		i++
 	}
@@ -662,37 +706,37 @@ func (q Query[M, K]) renderColumns(b *SQL) {
 	for _, e := range q.extras {
 		sep()
 		e.f(b)
-		b.Write(" AS ")
+		b.Write(sqltext.As)
 		b.Ident(e.dest)
 	}
 }
 
 // renderFrom writes FROM, joins, WHERE, GROUP BY and HAVING.
 func (q Query[M, K]) renderFrom(b *SQL) {
-	b.Write(" FROM ")
+	b.Write(sqltext.From)
 	b.Ident(q.table.Name)
-	if q.alias != "" {
-		b.Write(" AS ")
+	if q.alias != noAlias {
+		b.Write(sqltext.As)
 		b.Ident(q.alias)
 	}
 	for _, j := range q.joins {
 		j(b)
 	}
-	if len(q.where) > 0 {
-		b.Write(" WHERE ")
+	if len(q.where) > emptyLen {
+		b.Write(sqltext.Where)
 		And(q.where...).f(b)
 	}
-	if len(q.groups) > 0 {
-		b.Write(" GROUP BY ")
+	if len(q.groups) > emptyLen {
+		b.Write(groupByKeyword)
 		for i, g := range q.groups {
-			if i > 0 {
-				b.Write(", ")
+			if i > firstIndex {
+				b.Write(sqltext.ListSeparator)
 			}
 			g.build(b)
 		}
 	}
-	if len(q.having) > 0 {
-		b.Write(" HAVING ")
+	if len(q.having) > emptyLen {
+		b.Write(havingKeyword)
 		And(q.having...).f(b)
 	}
 }
@@ -821,7 +865,7 @@ func aggregated[V any](agg Aggregate, v *V, table string) (V, error) {
 	case agg == AggregateSum:
 		return zero, nil
 	}
-	return zero, fmt.Errorf("orm: %s on %s: no value to aggregate: %w", strings.ToLower(agg.String()), table, ErrNotFound)
+	return zero, fmt.Errorf(errFmtNoAggregateValue, strings.ToLower(agg.String()), table, ErrNotFound)
 }
 
 // QueryError wraps a database error with the SQL that caused it.
@@ -830,7 +874,7 @@ type QueryError struct {
 	SQL string
 }
 
-func (e *QueryError) Error() string { return "orm: " + e.Err.Error() + "\n  " + e.SQL }
+func (e *QueryError) Error() string { return errPrefix + e.Err.Error() + querySQLIndent + e.SQL }
 func (e *QueryError) Unwrap() error { return e.Err }
 
 // tableColumn is an untyped column reference used internally.

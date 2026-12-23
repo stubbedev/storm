@@ -30,7 +30,7 @@ func Statement(ctx context.Context, query string, args ...any) (int64, error) {
 func StatementOn(ctx context.Context, conn, query string, args ...any) (int64, error) {
 	res, err := execOn(ctx, conn, func(b *SQL) { b.Raw(query, args...) })
 	if err != nil {
-		return 0, err
+		return noCount, err
 	}
 	return res.RowsAffected()
 }

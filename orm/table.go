@@ -11,11 +11,20 @@ import (
 	"time"
 )
 
+const (
+	errRecordNotFound       = "orm: record not found"
+	errMultipleRecords      = "orm: multiple records found"
+	errFmtKeyType           = "orm: %s.%s holds %T, but the table's key type is %T"
+	errFmtAssign            = "orm: cannot assign %T to %s.%s (%s)"
+	errFmtNoColumn          = "orm: %s has no column %q"
+	errFmtNoObserverMethods = "orm: %T implements no observer methods for %s"
+)
+
 var (
 	// ErrNotFound is returned when no row matches (firstOrFail, findOrFail).
-	ErrNotFound = errors.New("orm: record not found")
+	ErrNotFound = errors.New(errRecordNotFound)
 	// ErrMultipleRecords is returned by Sole when more than one row matches.
-	ErrMultipleRecords = errors.New("orm: multiple records found")
+	ErrMultipleRecords = errors.New(errMultipleRecords)
 )
 
 // KeyType is how a table's primary key is generated.
@@ -117,7 +126,7 @@ func (t *Table[M, K]) connection() string { return cmp.Or(t.Connection, DefaultC
 
 func (t *Table[M, K]) morphAlias() string { return cmp.Or(t.MorphAlias, t.Name) }
 
-func (t *Table[M, K]) softDeletes() bool { return t.DeletedAt != "" }
+func (t *Table[M, K]) softDeletes() bool { return t.DeletedAt != noColumn }
 
 // keyOf is v, a value read from m's key column, as the key type K; a
 // table whose K differs from its key field's type is a declaration error.
@@ -125,7 +134,7 @@ func (t *Table[M, K]) keyOf(v any) (K, error) {
 	k, ok := v.(K)
 	if !ok {
 		var zero K
-		return zero, fmt.Errorf("orm: %s.%s holds %T, but the table's key type is %T", t.Name, t.PrimaryKey, v, zero)
+		return zero, fmt.Errorf(errFmtKeyType, t.Name, t.PrimaryKey, v, zero)
 	}
 	return k, nil
 }
@@ -141,7 +150,7 @@ func (t *Table[M, K]) column(name string) Scalar[M, any] {
 
 func (t *Table[M, K]) keyOrder() Order[M] {
 	pk := tableColumn[M, K]{t, t.PrimaryKey}
-	return Order[M]{f: func(b *SQL) { pk.build(b); b.Write(" ASC") }, e: pk, col: pk}
+	return Order[M]{f: func(b *SQL) { pk.build(b); b.Write(keywordAsc) }, e: pk, col: pk}
 }
 
 // value reads a column's current value from m.
@@ -158,7 +167,7 @@ func (t *Table[M, K]) setValue(m *M, col string, v any) {
 	case src.Type().ConvertibleTo(dst.Type()):
 		dst.Set(src.Convert(dst.Type()))
 	default:
-		panic(fmt.Sprintf("orm: cannot assign %T to %s.%s (%s)", v, t.Name, col, dst.Type()))
+		panic(fmt.Sprintf(errFmtAssign, v, t.Name, col, dst.Type()))
 	}
 }
 
@@ -189,7 +198,7 @@ func (t *Table[M, K]) sync(m *M) {
 	orig := new(M)
 	*orig = *m
 	*t.state(orig) = Model{}
-	if len(l.clear) > 0 {
+	if len(l.clear) > emptyLen {
 		v := reflect.ValueOf(orig).Elem()
 		for _, c := range l.clear {
 			c.zero(v)
@@ -210,7 +219,7 @@ func (t *Table[M, K]) original(m *M) (*M, bool) {
 func (t *Table[M, K]) ptr(m *M, col string) any {
 	i, ok := t.plan().index[col]
 	if !ok {
-		panic(fmt.Sprintf("orm: %s has no column %q", t.Name, col))
+		panic(fmt.Sprintf(errFmtNoColumn, t.Name, col))
 	}
 	return t.Field(m, i)
 }
@@ -292,8 +301,8 @@ func (t *Table[M, K]) Dirty(m *M) []string {
 // IsDirty reports whether any column (or any of cols) changed.
 func (t *Table[M, K]) IsDirty(m *M, cols ...AnyColumn[M]) bool {
 	dirty := t.Dirty(m)
-	if len(cols) == 0 {
-		return len(dirty) > 0
+	if len(cols) == emptyLen {
+		return len(dirty) > emptyLen
 	}
 	return slices.ContainsFunc(cols, func(c AnyColumn[M]) bool { return slices.Contains(dirty, c.Name()) })
 }
@@ -304,8 +313,8 @@ func (t *Table[M, K]) IsClean(m *M, cols ...AnyColumn[M]) bool { return !t.IsDir
 // WasChanged reports whether the last save changed any column (or any of cols).
 func (t *Table[M, K]) WasChanged(m *M, cols ...AnyColumn[M]) bool {
 	changes := t.state(m).changes
-	if len(cols) == 0 {
-		return len(changes) > 0
+	if len(cols) == emptyLen {
+		return len(changes) > emptyLen
 	}
 	return slices.ContainsFunc(cols, func(c AnyColumn[M]) bool { return slices.Contains(changes, c.Name()) })
 }
@@ -315,7 +324,7 @@ func (t *Table[M, K]) IsNot(a, b *M) bool { return !t.Is(a, b) }
 
 // Is reports whether a and b are the same row (same table, connection and key).
 func (t *Table[M, K]) Is(a, b *M) bool {
-	return t.PrimaryKey != "" && equal(t.key(a), t.key(b))
+	return t.PrimaryKey != noKey && equal(t.key(a), t.key(b))
 }
 
 // ---------------------------------------------------------------------------
@@ -462,8 +471,8 @@ func (t *Table[M, K]) Observe(obs any) {
 	}); ok {
 		methods[Replicating] = o.Replicating
 	}
-	if len(methods) == 0 {
-		panic(fmt.Sprintf("orm: %T implements no observer methods for %s", obs, t.Name))
+	if len(methods) == emptyLen {
+		panic(fmt.Sprintf(errFmtNoObserverMethods, obs, t.Name))
 	}
 	for e, fn := range methods {
 		t.On(e, fn)

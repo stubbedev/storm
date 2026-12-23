@@ -1,6 +1,7 @@
 package orm
 
 import (
+	"bytes"
 	"database/sql/driver"
 	"encoding/binary"
 	"encoding/json"
@@ -21,6 +22,31 @@ const (
 	// InnerProduct is the negative dot product ordering of pgvector (<#>);
 	// plain similarity on other engines.
 	InnerProduct
+)
+
+const (
+	vectorOpen          = '['
+	vectorClose         = ']'
+	vectorSeparator     = ","
+	vectorBrackets      = string(vectorOpen) + string(vectorClose)
+	shortestPrecision   = -1
+	componentBits       = 64
+	packedComponentSize = 4
+	anyInfinity         = 0
+	noRemainder         = 0
+	blankVector         = ""
+	invalidFloat        = 0
+)
+
+const (
+	errFmtVectorSize      = "orm: a %d-dimension vector cannot hold %d components"
+	errFmtVectorNotFinite = "orm: vector component %d is %v; components must be finite"
+	errFmtScanComponent   = "orm: scanning vector component %d: %w"
+	errFmtScanVector      = "orm: cannot scan %T into a Vector"
+	errFmtPackedVector    = "orm: %d bytes are not a packed float32 vector"
+	errFmtNotANumber      = "not a number: %T"
+	errFmtNotOneList      = "orm: scanning vector %q: not one bracketed list of numbers"
+	errFmtParseVector     = "orm: scanning vector %q: %w"
 )
 
 // Vector is a fixed-size float vector column — pgvector's vector type,
@@ -81,36 +107,69 @@ type (
 	D4096 int
 )
 
-func (D2) Dim() int    { return 2 }
-func (D3) Dim() int    { return 3 }
-func (D4) Dim() int    { return 4 }
-func (D5) Dim() int    { return 5 }
-func (D6) Dim() int    { return 6 }
-func (D7) Dim() int    { return 7 }
-func (D8) Dim() int    { return 8 }
-func (D9) Dim() int    { return 9 }
-func (D10) Dim() int   { return 10 }
-func (D12) Dim() int   { return 12 }
-func (D16) Dim() int   { return 16 }
-func (D24) Dim() int   { return 24 }
-func (D32) Dim() int   { return 32 }
-func (D48) Dim() int   { return 48 }
-func (D64) Dim() int   { return 64 }
-func (D96) Dim() int   { return 96 }
-func (D128) Dim() int  { return 128 }
-func (D160) Dim() int  { return 160 }
-func (D256) Dim() int  { return 256 }
-func (D384) Dim() int  { return 384 }
-func (D512) Dim() int  { return 512 }
-func (D640) Dim() int  { return 640 }
-func (D768) Dim() int  { return 768 }
-func (D896) Dim() int  { return 896 }
-func (D1024) Dim() int { return 1024 }
-func (D1280) Dim() int { return 1280 }
-func (D1536) Dim() int { return 1536 }
-func (D2048) Dim() int { return 2048 }
-func (D3072) Dim() int { return 3072 }
-func (D4096) Dim() int { return 4096 }
+const (
+	d2Dim    = 2
+	d3Dim    = 3
+	d4Dim    = 4
+	d5Dim    = 5
+	d6Dim    = 6
+	d7Dim    = 7
+	d8Dim    = 8
+	d9Dim    = 9
+	d10Dim   = 10
+	d12Dim   = 12
+	d16Dim   = 16
+	d24Dim   = 24
+	d32Dim   = 32
+	d48Dim   = 48
+	d64Dim   = 64
+	d96Dim   = 96
+	d128Dim  = 128
+	d160Dim  = 160
+	d256Dim  = 256
+	d384Dim  = 384
+	d512Dim  = 512
+	d640Dim  = 640
+	d768Dim  = 768
+	d896Dim  = 896
+	d1024Dim = 1024
+	d1280Dim = 1280
+	d1536Dim = 1536
+	d2048Dim = 2048
+	d3072Dim = 3072
+	d4096Dim = 4096
+)
+
+func (D2) Dim() int    { return d2Dim }
+func (D3) Dim() int    { return d3Dim }
+func (D4) Dim() int    { return d4Dim }
+func (D5) Dim() int    { return d5Dim }
+func (D6) Dim() int    { return d6Dim }
+func (D7) Dim() int    { return d7Dim }
+func (D8) Dim() int    { return d8Dim }
+func (D9) Dim() int    { return d9Dim }
+func (D10) Dim() int   { return d10Dim }
+func (D12) Dim() int   { return d12Dim }
+func (D16) Dim() int   { return d16Dim }
+func (D24) Dim() int   { return d24Dim }
+func (D32) Dim() int   { return d32Dim }
+func (D48) Dim() int   { return d48Dim }
+func (D64) Dim() int   { return d64Dim }
+func (D96) Dim() int   { return d96Dim }
+func (D128) Dim() int  { return d128Dim }
+func (D160) Dim() int  { return d160Dim }
+func (D256) Dim() int  { return d256Dim }
+func (D384) Dim() int  { return d384Dim }
+func (D512) Dim() int  { return d512Dim }
+func (D640) Dim() int  { return d640Dim }
+func (D768) Dim() int  { return d768Dim }
+func (D896) Dim() int  { return d896Dim }
+func (D1024) Dim() int { return d1024Dim }
+func (D1280) Dim() int { return d1280Dim }
+func (D1536) Dim() int { return d1536Dim }
+func (D2048) Dim() int { return d2048Dim }
+func (D3072) Dim() int { return d3072Dim }
+func (D4096) Dim() int { return d4096Dim }
 
 func dimOf[N Dimension]() int {
 	var n N
@@ -136,11 +195,11 @@ func NewVector[N Dimension](fs ...float64) Vector[N] {
 
 func (v *Vector[N]) set(comps []float64) error {
 	if want := dimOf[N](); len(comps) != want {
-		return fmt.Errorf("orm: a %d-dimension vector cannot hold %d components", want, len(comps))
+		return fmt.Errorf(errFmtVectorSize, want, len(comps))
 	}
 	for i, c := range comps {
-		if math.IsNaN(c) || math.IsInf(c, 0) {
-			return fmt.Errorf("orm: vector component %d is %v; components must be finite", i, c)
+		if math.IsNaN(c) || math.IsInf(c, anyInfinity) {
+			return fmt.Errorf(errFmtVectorNotFinite, i, c)
 		}
 	}
 	v.comps = comps
@@ -156,9 +215,9 @@ func (v Vector[N]) Floats() []float64 { return v.comps }
 func (v Vector[N]) String() string {
 	fs := make([]string, len(v.comps))
 	for i, f := range v.comps {
-		fs[i] = strconv.FormatFloat(f, 'g', -1, 64)
+		fs[i] = strconv.FormatFloat(f, floatFormat, shortestPrecision, componentBits)
 	}
-	return "[" + strings.Join(fs, ",") + "]"
+	return string(vectorOpen) + strings.Join(fs, vectorSeparator) + string(vectorClose)
 }
 
 // Value stores the vector in the text form pgvector accepts; DuckDB casts
@@ -179,7 +238,7 @@ func (v *Vector[N]) Scan(src any) error {
 	case string:
 		return v.parse(s)
 	case []byte:
-		if len(s) > 0 && s[0] == '[' && s[len(s)-1] == ']' {
+		if bytes.HasPrefix(s, []byte{vectorOpen}) && bytes.HasSuffix(s, []byte{vectorClose}) {
 			return v.parse(string(s))
 		}
 		return v.unpack(s)
@@ -196,24 +255,24 @@ func (v *Vector[N]) Scan(src any) error {
 		for i, f := range s {
 			n, err := toFloat(f)
 			if err != nil {
-				return fmt.Errorf("orm: scanning vector component %d: %w", i, err)
+				return fmt.Errorf(errFmtScanComponent, i, err)
 			}
 			comps[i] = n
 		}
 		return v.set(comps)
 	}
-	return fmt.Errorf("orm: cannot scan %T into a Vector", src)
+	return fmt.Errorf(errFmtScanVector, src)
 }
 
 // unpack reads the packed little-endian float32 form MariaDB and MySQL 9
 // return for VECTOR columns.
 func (v *Vector[N]) unpack(raw []byte) error {
-	if len(raw)%4 != 0 {
-		return fmt.Errorf("orm: %d bytes are not a packed float32 vector", len(raw))
+	if len(raw)%packedComponentSize != noRemainder {
+		return fmt.Errorf(errFmtPackedVector, len(raw))
 	}
-	comps := make([]float64, len(raw)/4)
+	comps := make([]float64, len(raw)/packedComponentSize)
 	for i := range comps {
-		comps[i] = float64(math.Float32frombits(binary.LittleEndian.Uint32(raw[i*4:])))
+		comps[i] = float64(math.Float32frombits(binary.LittleEndian.Uint32(raw[i*packedComponentSize:])))
 	}
 	return v.set(comps)
 }
@@ -240,29 +299,29 @@ func toFloat(v any) (float64, error) {
 	case json.Number:
 		return n.Float64()
 	case string:
-		return strconv.ParseFloat(n, 64)
+		return strconv.ParseFloat(n, componentBits)
 	}
-	return 0, fmt.Errorf("not a number: %T", v)
+	return invalidFloat, fmt.Errorf(errFmtNotANumber, v)
 }
 
 // parse reads the text form: exactly one bracketed, comma-separated list.
 func (v *Vector[N]) parse(s string) error {
 	t := strings.TrimSpace(s)
-	if t == "" {
+	if t == blankVector {
 		*v = Vector[N]{}
 		return nil
 	}
-	inner, opened := strings.CutPrefix(t, "[")
-	inner, closed := strings.CutSuffix(inner, "]")
-	if !opened || !closed || strings.ContainsAny(inner, "[]") {
-		return fmt.Errorf("orm: scanning vector %q: not one bracketed list of numbers", s)
+	inner, opened := strings.CutPrefix(t, string(vectorOpen))
+	inner, closed := strings.CutSuffix(inner, string(vectorClose))
+	if !opened || !closed || strings.ContainsAny(inner, vectorBrackets) {
+		return fmt.Errorf(errFmtNotOneList, s)
 	}
-	fs := strings.Split(inner, ",")
+	fs := strings.Split(inner, vectorSeparator)
 	comps := make([]float64, len(fs))
 	for i, f := range fs {
-		x, err := strconv.ParseFloat(strings.TrimSpace(f), 64)
+		x, err := strconv.ParseFloat(strings.TrimSpace(f), componentBits)
 		if err != nil {
-			return fmt.Errorf("orm: scanning vector %q: %w", s, err)
+			return fmt.Errorf(errFmtParseVector, s, err)
 		}
 		comps[i] = x
 	}
@@ -271,7 +330,7 @@ func (v *Vector[N]) parse(s string) error {
 
 func (v Vector[N]) MarshalJSON() ([]byte, error) {
 	if v.comps == nil {
-		return []byte("null"), nil
+		return []byte(jsonNull), nil
 	}
 	return json.Marshal(v.comps)
 }
@@ -294,7 +353,7 @@ func (v *Vector[N]) UnmarshalJSON(b []byte) error {
 // e's own dimension compiles. Combined with Limit it is a KNN query.
 func Nearest[M any, N Dimension](e Expr[M, Vector[N]], v Vector[N], metric VectorMetric) Order[M] {
 	o := Order[M]{f: func(b *SQL) { b.Dialect.VectorDistance(b, e, v, metric) }}
-	if c, ok := e.(interface{ docColumn() string }); ok && c.docColumn() != "" {
+	if c, ok := e.(interface{ docColumn() string }); ok && c.docColumn() != noDocColumn {
 		o.vec = &VectorOrder{Column: c.docColumn(), Floats: v.Floats(), Metric: metric}
 	}
 	return o

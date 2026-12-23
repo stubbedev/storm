@@ -9,6 +9,16 @@ import (
 	"sync/atomic"
 )
 
+const (
+	oneModel     = 1
+	noModels     = 0
+	sequenceStep = 1
+	inclusive    = 1
+
+	errFmtFactoryCount = "orm: a factory cannot make %d models"
+	errEmptySequence   = "orm: a factory sequence needs at least one state"
+)
+
 // Factory builds models for tests and seeders (Eloquent model factories):
 //
 //	var UserFactory = orm.NewFactory(Users.Table, func(n int) User {
@@ -34,7 +44,7 @@ type Factory[M any, K comparable] struct {
 // NewFactory returns a factory whose definition receives a sequence number
 // that increases across every model the factory makes.
 func NewFactory[M any, K comparable](t *Table[M, K], definition func(n int) M) Factory[M, K] {
-	return Factory[M, K]{table: t, def: definition, seq: new(atomic.Int64), count: 1}
+	return Factory[M, K]{table: t, def: definition, seq: new(atomic.Int64), count: oneModel}
 }
 
 // WithContext returns the factory creating its models with ctx: inside
@@ -47,8 +57,8 @@ func (f Factory[M, K]) WithContext(ctx context.Context) Factory[M, K] {
 // Count sets how many models Make and Create produce; it cannot be
 // negative.
 func (f Factory[M, K]) Count(n int) Factory[M, K] {
-	if n < 0 {
-		return f.fail(fmt.Errorf("orm: a factory cannot make %d models", n))
+	if n < noModels {
+		return f.fail(fmt.Errorf(errFmtFactoryCount, n))
 	}
 	f.count = n
 	return f
@@ -65,8 +75,8 @@ func (f Factory[M, K]) State(fns ...func(*M)) Factory[M, K] {
 // Sequence applies the modifications in turn, cycling: the first model gets
 // fns[0], the second fns[1], ...
 func (f Factory[M, K]) Sequence(fns ...func(*M)) Factory[M, K] {
-	if len(fns) == 0 {
-		return f.fail(errors.New("orm: a factory sequence needs at least one state"))
+	if len(fns) == emptyLen {
+		return f.fail(errors.New(errEmptySequence))
 	}
 	fns = slices.Clone(fns)
 	return f.state(func(i int, m *M) { fns[i%len(fns)](m) })
@@ -96,7 +106,7 @@ func (f Factory[M, K]) Make() ([]M, error) {
 	}
 	out := make([]M, f.count)
 	for i := range out {
-		out[i] = f.def(int(f.seq.Add(1)))
+		out[i] = f.def(int(f.seq.Add(sequenceStep)))
 		for _, s := range f.states {
 			s(i, &out[i])
 		}
@@ -106,12 +116,12 @@ func (f Factory[M, K]) Make() ([]M, error) {
 
 // MakeOne builds a single unsaved model.
 func (f Factory[M, K]) MakeOne() (M, error) {
-	ms, err := f.Count(1).Make()
+	ms, err := f.Count(oneModel).Make()
 	if err != nil {
 		var zero M
 		return zero, err
 	}
-	return ms[0], nil
+	return ms[firstIndex], nil
 }
 
 // Create builds and inserts models, firing model events.
@@ -127,7 +137,7 @@ func (f Factory[M, K]) Create() ([]M, error) {
 		}
 		for _, fn := range f.after {
 			if err := fn(ctx, &models[i]); err != nil {
-				return models[:i+1], err
+				return models[:i+inclusive], err
 			}
 		}
 	}
@@ -136,10 +146,10 @@ func (f Factory[M, K]) Create() ([]M, error) {
 
 // CreateOne builds and inserts a single model.
 func (f Factory[M, K]) CreateOne() (M, error) {
-	ms, err := f.Count(1).Create()
-	if len(ms) == 0 {
+	ms, err := f.Count(oneModel).Create()
+	if len(ms) == emptyLen {
 		var zero M
 		return zero, err
 	}
-	return ms[0], err
+	return ms[firstIndex], err
 }

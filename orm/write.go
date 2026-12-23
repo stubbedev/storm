@@ -5,13 +5,42 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"reflect"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/stubbedev/storm/internal/sqltext"
+)
+
+const (
+	mutatedKeysAlias      = "mutated_keys"
+	methodInsert          = "insert"
+	docVerbTruncate       = "truncate "
+	sqliteNoSequenceTable = "no such table: sqlite_sequence"
+
+	bitsPerByte        = 8
+	uint64Size         = 8
+	uint64Bits         = uint64Size * bitsPerByte
+	unixMillisSize     = 6
+	unixMillisShift    = (uint64Size - unixMillisSize) * bitsPerByte
+	ulidTextSize       = 26
+	base32Bits         = 5
+	uuidVersionMask    = 0x0f
+	uuidVersion7       = 0x70
+	uuidVariantMask    = 0x3f
+	uuidVariantRFC9562 = 0x80
+
+	errCreateExisting        = "orm: Create called on a model that already exists; use Save"
+	errFmtInsertInto         = "orm: insert into %s: %w"
+	errNoReturnedKey         = "RETURNING gave no key"
+	errDeleteWithoutKey      = "orm: cannot delete a model without a primary key"
+	errFmtNoColumnsToSet     = "orm: update on %s: no columns to set"
+	errFmtLimitedMutationKey = "orm: a limited update or delete on %s needs a primary key"
+	errFmtNoAutoIncrementKey = "orm: table %s has no auto-increment primary key"
+	errFmtKeyAlreadySet      = "orm: InsertGetID called with a key already set on %s"
 )
 
 // now is the timestamp the table maintains its created, updated and
@@ -20,7 +49,7 @@ import (
 func (t *Table[M, K]) now() time.Time {
 	unit := time.Second
 	for range t.TimePrecision {
-		unit /= 10
+		unit /= decimalBase
 	}
 	return time.Now().UTC().Truncate(unit)
 }
@@ -48,7 +77,7 @@ func (s Session[M, K]) Delete(m *M) error {
 func (q Query[M, K]) Create(m *M) error {
 	ctx := q.context()
 	if q.table.state(m).exists {
-		return errors.New("orm: Create called on a model that already exists; use Save")
+		return errors.New(errCreateExisting)
 	}
 	return q.WithContext(ctx).Save(m)
 }
@@ -90,13 +119,13 @@ func (q Query[M, K]) performInsert(ctx context.Context, m *M) error {
 	if timestamps(ctx) {
 		ts := t.now()
 		for _, c := range []string{t.CreatedAt, t.UpdatedAt} {
-			if c != "" && isZero(t.value(m, c)) {
+			if c != noColumn && isZero(t.value(m, c)) {
 				t.setValue(m, c, ts)
 			}
 		}
 	}
 	t.assignKey(m)
-	autoKey := t.KeyType == KeyAutoIncrement && t.PrimaryKey != "" && isZero(t.key(m))
+	autoKey := t.KeyType == KeyAutoIncrement && t.PrimaryKey != noKey && isZero(t.key(m))
 	cols := slices.DeleteFunc(slices.Clone(t.Columns), func(c string) bool { return autoKey && c == t.PrimaryKey })
 
 	if done, err := q.insertDoc(ctx, m); done {
@@ -112,9 +141,9 @@ func (q Query[M, K]) performInsert(ctx context.Context, m *M) error {
 		}
 	}
 	stmt := func(b *SQL) {
-		q.renderInsert(b, "INSERT", cols, []*M{m})
+		q.renderInsert(b, insertVerb, cols, []*M{m})
 		if autoKey && c.Dialect.Returning() {
-			b.Write(" RETURNING ")
+			b.Write(keywordReturning)
 			b.Ident(t.PrimaryKey)
 		}
 	}
@@ -125,7 +154,7 @@ func (q Query[M, K]) performInsert(ctx context.Context, m *M) error {
 			return err
 		}
 		if err := scanReturnedKey(rows, t.ptr(m, t.PrimaryKey)); err != nil {
-			return fmt.Errorf("orm: insert into %s: %w", t.Name, err)
+			return fmt.Errorf(errFmtInsertInto, t.Name, err)
 		}
 	default:
 		res, err := q.exec(ctx, stmt)
@@ -150,7 +179,7 @@ func (q Query[M, K]) performInsert(ctx context.Context, m *M) error {
 func scanReturnedKey(rows *resultRows, dst any) error {
 	defer closeRows(rows)
 	if !rows.Next() {
-		return cmp.Or(rows.Err(), errors.New("RETURNING gave no key"))
+		return cmp.Or(rows.Err(), errors.New(errNoReturnedKey))
 	}
 	if err := rows.Scan(dst); err != nil {
 		return err
@@ -165,7 +194,7 @@ func (q Query[M, K]) insertDoc(ctx context.Context, m *M) (bool, error) {
 		return false, nil
 	}
 	t := q.table
-	if err := q.writeDocs(ctx, "insert", []*M{m}); err != nil {
+	if err := q.writeDocs(ctx, methodInsert, []*M{m}); err != nil {
 		return true, err
 	}
 	st := t.state(m)
@@ -178,14 +207,14 @@ func (q Query[M, K]) insertDoc(ctx context.Context, m *M) (bool, error) {
 func (q Query[M, K]) performUpdate(ctx context.Context, m *M) error {
 	t := q.table
 	st := t.state(m)
-	if len(t.Dirty(m)) == 0 {
+	if len(t.Dirty(m)) == emptyLen {
 		st.changes = nil
 		return nil
 	}
 	if err := t.fire(ctx, Updating, m); err != nil {
 		return err
 	}
-	if t.UpdatedAt != "" && timestamps(ctx) && !slices.Contains(t.Dirty(m), t.UpdatedAt) {
+	if t.UpdatedAt != noColumn && timestamps(ctx) && !slices.Contains(t.Dirty(m), t.UpdatedAt) {
 		t.setValue(m, t.UpdatedAt, t.now())
 	}
 	dirty := t.Dirty(m)
@@ -222,8 +251,8 @@ func (q Query[M, K]) instance(m *M) Query[M, K] {
 func (q Query[M, K]) DeleteModel(m *M) error {
 	ctx := q.context()
 	t := q.table
-	if t.PrimaryKey == "" {
-		return errors.New("orm: cannot delete a model without a primary key")
+	if t.PrimaryKey == noKey {
+		return errors.New(errDeleteWithoutKey)
 	}
 	if err := t.fire(ctx, Deleting, m); err != nil {
 		return err
@@ -232,7 +261,7 @@ func (q Query[M, K]) DeleteModel(m *M) error {
 		ts := t.now()
 		t.setValue(m, t.DeletedAt, ts)
 		sets := []Assignment[M]{setLiteral[M](t.DeletedAt, ts)}
-		if t.UpdatedAt != "" && timestamps(ctx) {
+		if t.UpdatedAt != noColumn && timestamps(ctx) {
 			t.setValue(m, t.UpdatedAt, ts)
 			sets = append(sets, setLiteral[M](t.UpdatedAt, ts))
 		}
@@ -296,7 +325,7 @@ func (t *Table[M, K]) Trashed(m *M) bool { return t.softDeletes() && !isZero(t.v
 // Touch updates m's updated-at timestamp.
 func (s Session[M, K]) Touch(m *M) error {
 	t, ctx := s.t, s.context()
-	if t.UpdatedAt == "" {
+	if t.UpdatedAt == noColumn {
 		return nil
 	}
 	t.setValue(m, t.UpdatedAt, t.now())
@@ -335,7 +364,7 @@ func (s Session[M, K]) Replicate(m *M, except ...AnyColumn[M]) (M, error) {
 	c := *m
 	*t.state(&c) = Model{}
 	for _, name := range []string{t.PrimaryKey, t.CreatedAt, t.UpdatedAt, t.DeletedAt} {
-		if name != "" {
+		if name != noColumn {
 			t.field(&c, name).SetZero()
 		}
 	}
@@ -350,7 +379,7 @@ func (s Session[M, K]) Destroy(ids ...K) (int, error) {
 	t, ctx := s.t, s.context()
 	models, err := t.Query().WithContext(ctx).FindMany(ids...)
 	if err != nil {
-		return 0, err
+		return noCount, err
 	}
 	for i := range models {
 		if err := t.WithContext(ctx).Delete(&models[i]); err != nil {
@@ -463,15 +492,15 @@ func Fill[M any](m *M, sets ...Assignment[M]) { fill(m, sets) }
 func (q Query[M, K]) Update(sets ...Assignment[M]) (int64, error) {
 	ctx := q.context()
 	t := q.table
-	if t.UpdatedAt != "" && timestamps(ctx) && !slices.ContainsFunc(sets, func(a Assignment[M]) bool { return a.col == t.UpdatedAt }) {
+	if t.UpdatedAt != noColumn && timestamps(ctx) && !slices.ContainsFunc(sets, func(a Assignment[M]) bool { return a.col == t.UpdatedAt }) {
 		sets = append(slices.Clip(sets), setLiteral[M](t.UpdatedAt, t.now()))
 	}
 	return q.update(ctx, sets)
 }
 
 func (q Query[M, K]) update(ctx context.Context, sets []Assignment[M]) (int64, error) {
-	if len(sets) == 0 {
-		return 0, fmt.Errorf("orm: update on %s: no columns to set", q.table.Name)
+	if len(sets) == emptyLen {
+		return noCount, fmt.Errorf(errFmtNoColumnsToSet, q.table.Name)
 	}
 	q = q.prepared()
 	cs := colSets(sets)
@@ -480,7 +509,7 @@ func (q Query[M, K]) update(ctx context.Context, sets []Assignment[M]) (int64, e
 	}
 	where, err := q.mutationWhere()
 	if err != nil {
-		return 0, err
+		return noCount, err
 	}
 	return mutate(ctx, q.connName(), q.table.Name, where, func(b *SQL) { writeUpdate(b, q.table.Name, cs, where) })
 }
@@ -520,11 +549,11 @@ func (q Query[M, K]) Restore() (int64, error) {
 // increment adds by to the column e renders as; decrement subtracts it.
 // Both carry the signed amount for document stores.
 func increment[V Number](e AnyExpr, col string, by V) colSet {
-	return colSet{col: col, expr: arith(e, " + ", by), inc: by}
+	return colSet{col: col, expr: arith(e, plusOp, by), inc: by}
 }
 
 func decrement[V Number](e AnyExpr, col string, by V) colSet {
-	return colSet{col: col, expr: arith(e, " - ", by), inc: negated(by)}
+	return colSet{col: col, expr: arith(e, minusOp, by), inc: negated(by)}
 }
 
 func arith(e AnyExpr, op string, by any) frag {
@@ -544,13 +573,13 @@ func negated[V Number](v V) any {
 // with where writing the WHERE clause.
 func writeUpdate(b *SQL, table string, sets []colSet, where frag) {
 	b.Dialect.UpdatePrefix(b, table)
-	b.Write(" ")
+	b.Write(sqltext.Space)
 	for i, s := range sets {
-		if i > 0 {
-			b.Write(", ")
+		if i > firstIndex {
+			b.Write(sqltext.ListSeparator)
 		}
 		b.Ident(s.col)
-		b.Write(" = ")
+		b.Write(sqltext.Equals)
 		s.renderValue(b)
 	}
 	mutationWhere(b, where)
@@ -570,7 +599,7 @@ func mutationWhere(b *SQL, where frag) {
 	n := b.sb.Len()
 	where(b)
 	if _, ok := b.Dialect.(interface{ mutationNeedsWhere() }); ok && b.sb.Len() == n {
-		b.Write(" WHERE 1")
+		b.Write(sqltext.Where, intTrue)
 	}
 }
 
@@ -587,7 +616,7 @@ func (q Query[M, K]) hardDelete(ctx context.Context) (int64, error) {
 	}
 	where, err := q.mutationWhere()
 	if err != nil {
-		return 0, err
+		return noCount, err
 	}
 	return mutate(ctx, q.connName(), q.table.Name, where, func(b *SQL) { writeDelete(b, q.table.Name, where) })
 }
@@ -595,11 +624,11 @@ func (q Query[M, K]) hardDelete(ctx context.Context) (int64, error) {
 // mutationWhere narrows a limited or offset mutation to the keys its
 // SELECT picks, in its order: no engine limits UPDATE and DELETE alike.
 func (q Query[M, K]) mutationWhere() (frag, error) {
-	if q.limit == 0 && q.offset == 0 {
+	if q.limit == noLimit && q.offset == noOffset {
 		return q.renderWhere, nil
 	}
-	if q.table.PrimaryKey == "" {
-		return nil, fmt.Errorf("orm: a limited update or delete on %s needs a primary key", q.table.Name)
+	if q.table.PrimaryKey == noKey {
+		return nil, fmt.Errorf(errFmtLimitedMutationKey, q.table.Name)
 	}
 	q.extras, q.eager = nil, nil
 	key := q.table.column(q.table.PrimaryKey)
@@ -610,15 +639,15 @@ func (q Query[M, K]) mutationWhere() (frag, error) {
 // table so MySQL accepts the mutated table in its own subquery.
 func keyedWhere(key string, sel frag) frag {
 	return func(b *SQL) {
-		b.Write(" WHERE ")
+		b.Write(sqltext.Where)
 		b.Ident(key)
-		b.Write(" IN (SELECT ")
+		b.Write(sqltext.In, selectKeyword)
 		b.Ident(key)
-		b.Write(" FROM (")
+		b.Write(sqltext.From, sqltext.OpenParen)
 		sel(b)
-		b.Write(") AS ")
-		b.Ident("mutated_keys")
-		b.Write(")")
+		b.Write(sqltext.CloseParen, sqltext.As)
+		b.Ident(mutatedKeysAlias)
+		b.Write(sqltext.CloseParen)
 	}
 }
 
@@ -626,8 +655,8 @@ func (q Query[M, K]) renderWhere(b *SQL) {
 	if q.err != nil {
 		b.fail(q.err)
 	}
-	if len(q.where) > 0 {
-		b.Write(" WHERE ")
+	if len(q.where) > emptyLen {
+		b.Write(sqltext.Where)
 		And(q.where...).f(b)
 	}
 }
@@ -638,8 +667,8 @@ func (q Query[M, K]) InsertUsing[O any, OK comparable](cols []AnyColumn[M], sub 
 	return insertUsing(ctx, q.connName(), q.table.Name, names(cols), func(b *SQL) {
 		sub.renderSelect(b, func(b *SQL) {
 			for i, e := range selects {
-				if i > 0 {
-					b.Write(", ")
+				if i > firstIndex {
+					b.Write(sqltext.ListSeparator)
 				}
 				e.build(b)
 			}
@@ -650,20 +679,20 @@ func (q Query[M, K]) InsertUsing[O any, OK comparable](cols []AnyColumn[M], sub 
 // insertUsing inserts the rows the SELECT sub renders into cols of table.
 func insertUsing(ctx context.Context, conn, table string, cols []string, sub frag) (int64, error) {
 	res, err := execOn(ctx, conn, func(b *SQL) {
-		b.Write("INSERT INTO ")
+		b.Write(sqltext.InsertInto)
 		b.Ident(table)
-		b.Write(" (")
+		b.Write(columnListOpen)
 		for i, c := range cols {
-			if i > 0 {
-				b.Write(", ")
+			if i > firstIndex {
+				b.Write(sqltext.ListSeparator)
 			}
 			b.Ident(c)
 		}
-		b.Write(") ")
+		b.Write(columnListClose)
 		sub(b)
 	})
 	if err != nil {
-		return 0, err
+		return noCount, err
 	}
 	return res.RowsAffected()
 }
@@ -688,7 +717,7 @@ func (q Query[M, K]) Truncate() error {
 		}
 		start := time.Now()
 		_, err := ds.DeleteDocs(ctx, Plan{Table: t.Name, Key: t.PrimaryKey})
-		emitDocRaw(q.connName(), "truncate "+t.Name, time.Since(start), err)
+		emitDocRaw(q.connName(), docVerbTruncate+t.Name, time.Since(start), err)
 		return err
 	}
 	c, err := q.conn(ctx)
@@ -697,7 +726,7 @@ func (q Query[M, K]) Truncate() error {
 	}
 	for _, stmt := range c.Dialect.Truncate(t.Name) {
 		if _, err := q.exec(ctx, func(b *SQL) { b.Write(stmt) }); err != nil &&
-			!strings.Contains(err.Error(), "no such table: sqlite_sequence") {
+			!strings.Contains(err.Error(), sqliteNoSequenceTable) {
 			return err
 		}
 	}
@@ -709,7 +738,7 @@ func (q Query[M, K]) Truncate() error {
 // events (MassPrunable) use Delete or ForceDelete.
 func (q Query[M, K]) Prune(chunk int) (int, error) {
 	ctx := q.context()
-	t, n := q.table, 0
+	t, n := q.table, noCount
 	for models, err := range q.WithTrashed().chunksByID(ctx, chunk) {
 		if err != nil {
 			return n, err
@@ -773,14 +802,14 @@ func (q Query[M, K]) InsertOrIgnore(ms ...M) error {
 func (q Query[M, K]) InsertGetID(m M) (int64, error) {
 	ctx := q.context()
 	t := q.table
-	if t.PrimaryKey == "" || t.KeyType != KeyAutoIncrement {
-		return 0, fmt.Errorf("orm: table %s has no auto-increment primary key", t.Name)
+	if t.PrimaryKey == noKey || t.KeyType != KeyAutoIncrement {
+		return noID, fmt.Errorf(errFmtNoAutoIncrementKey, t.Name)
 	}
 	if !isZero(t.key(&m)) {
-		return 0, fmt.Errorf("orm: InsertGetID called with a key already set on %s", t.Name)
+		return noID, fmt.Errorf(errFmtKeyAlreadySet, t.Name)
 	}
 	cols := slices.DeleteFunc(slices.Clone(t.Columns), func(c string) bool { return c == t.PrimaryKey })
-	return insertGetID(ctx, q.connName(), t.Name, t.PrimaryKey, func(b *SQL) { q.renderInsert(b, "INSERT", cols, []*M{&m}) })
+	return insertGetID(ctx, q.connName(), t.Name, t.PrimaryKey, func(b *SQL) { q.renderInsert(b, insertVerb, cols, []*M{&m}) })
 }
 
 // Upsert inserts rows or updates the update columns (default: all others)
@@ -791,27 +820,27 @@ func (q Query[M, K]) Upsert(ms []M, uniqueBy []AnyColumn[M], update ...AnyColumn
 	ts := t.now()
 	for i := range ms {
 		for _, c := range []string{t.CreatedAt, t.UpdatedAt} {
-			if c != "" && isZero(t.value(&ms[i], c)) {
+			if c != noColumn && isZero(t.value(&ms[i], c)) {
 				t.setValue(&ms[i], c, ts)
 			}
 		}
 	}
 	uniq := names(uniqueBy)
 	upd := names(update)
-	if len(upd) == 0 {
+	if len(upd) == emptyLen {
 		for _, c := range t.Columns {
 			if !slices.Contains(uniq, c) && c != t.PrimaryKey && c != t.CreatedAt {
 				upd = append(upd, c)
 			}
 		}
-	} else if t.UpdatedAt != "" && !slices.Contains(upd, t.UpdatedAt) {
+	} else if t.UpdatedAt != noColumn && !slices.Contains(upd, t.UpdatedAt) {
 		upd = append(upd, t.UpdatedAt)
 	}
 	return q.insertRows(ctx, ms, conflict{kind: conflictUpdate, uniqueBy: uniq, update: upd})
 }
 
 func (q Query[M, K]) insertRows(ctx context.Context, ms []M, c conflict) error {
-	if len(ms) == 0 {
+	if len(ms) == emptyLen {
 		return nil
 	}
 	t := q.table
@@ -825,22 +854,22 @@ func (q Query[M, K]) insertRows(ctx context.Context, ms []M, c conflict) error {
 		for _, m := range ptrs {
 			t.assignKey(m) // document stores have no generated keys
 		}
-		docs, err := q.docMaps("insert", ptrs)
+		docs, err := q.docMaps(methodInsert, ptrs)
 		if err != nil {
 			return err
 		}
 		return c.storeDocs(ctx, ds, q.connName(), t.Name, docs, t.PrimaryKey)
 	}
-	if t.KeyType != KeyAutoIncrement || t.PrimaryKey == "" {
+	if t.KeyType != KeyAutoIncrement || t.PrimaryKey == noKey {
 		return q.insertSQLRows(ctx, t.Columns, ptrs, c)
 	}
 	keyed := slices.DeleteFunc(slices.Clone(ptrs), func(m *M) bool { return isZero(t.key(m)) })
 	unkeyed := slices.DeleteFunc(ptrs, func(m *M) bool { return !isZero(t.key(m)) })
 	generated := slices.DeleteFunc(slices.Clone(t.Columns), func(c string) bool { return c == t.PrimaryKey })
 	switch {
-	case len(keyed) == 0:
+	case len(keyed) == emptyLen:
 		return q.insertSQLRows(ctx, generated, unkeyed, c)
-	case len(unkeyed) == 0:
+	case len(unkeyed) == emptyLen:
 		return q.insertSQLRows(ctx, t.Columns, keyed, c)
 	}
 	return TransactionOn(ctx, q.connName(), func(ctx context.Context) error {
@@ -887,30 +916,28 @@ func isZero(v any) bool { return v == nil || reflect.ValueOf(v).IsZero() }
 // 80 random bits in Crockford base32.
 func NewULID() string {
 	const enc = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-	var u [16]byte
-	ms := uint64(time.Now().UnixMilli())
-	for i := 5; i >= 0; i-- {
-		u[i] = byte(ms)
-		ms >>= 8
-	}
-	rand.Read(u[6:])
-	hi, lo := binary.BigEndian.Uint64(u[:8]), binary.BigEndian.Uint64(u[8:])
-	out := make([]byte, 26)
-	for i := 25; i >= 0; i-- {
-		out[i] = enc[lo&31]
-		lo = lo>>5 | hi<<59
-		hi >>= 5
+	u := timeOrderedID()
+	hi, lo := binary.BigEndian.Uint64(u[:uint64Size]), binary.BigEndian.Uint64(u[uint64Size:])
+	out := make([]byte, ulidTextSize)
+	for i := range slices.Backward(out) {
+		out[i] = enc[lo%uint64(len(enc))]
+		lo = lo>>base32Bits | hi<<(uint64Bits-base32Bits)
+		hi >>= base32Bits
 	}
 	return string(out)
 }
 
 // NewUUIDv7 returns a time-ordered UUID string (HasUuids).
 func NewUUIDv7() string {
-	var u [16]byte
-	binary.BigEndian.PutUint64(u[:8], uint64(time.Now().UnixMilli())<<16)
-	rand.Read(u[6:])
-	u[6] = u[6]&0x0f | 0x70
-	u[8] = u[8]&0x3f | 0x80
-	h := hex.EncodeToString(u[:])
-	return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
+	u := timeOrderedID()
+	u[uuidVersionStart] = u[uuidVersionStart]&uuidVersionMask | uuidVersion7
+	u[uuidVariantStart] = u[uuidVariantStart]&uuidVariantMask | uuidVariantRFC9562
+	return formatUUID(u[:])
+}
+
+func timeOrderedID() [binaryIDSize]byte {
+	var u [binaryIDSize]byte
+	binary.BigEndian.PutUint64(u[:uint64Size], uint64(time.Now().UnixMilli())<<unixMillisShift)
+	rand.Read(u[unixMillisSize:])
+	return u
 }

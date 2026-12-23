@@ -12,6 +12,70 @@ import (
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/mongo"
+
+	"github.com/stubbedev/storm/internal/sqltext"
+)
+
+const (
+	driverModernSQLite   = "sqlite"
+	paramClientFoundRows = "clientFoundRows"
+	paramDQS             = "_dqs"
+	paramOn              = "true"
+	paramOff             = "0"
+	dsnQueryStart        = "?"
+	dsnParamSeparator    = "&"
+	dsnAssign            = "="
+	dqsProbe             = `SELECT "storm_dqs_probe"`
+	sqliteNoSuchColumn   = "no such column"
+	selectVersion        = "SELECT VERSION()"
+	mariaDBVersionMarker = "mariadb"
+	singleAttempt        = 1
+	savepointNameFmt     = "trans%d"
+	firstSavepointLevel  = 2
+	nestingStep          = 1
+
+	mongoTransientTransaction = "TransientTransactionError"
+	postgresDeadlock          = "SQLSTATE 40P01"
+	serializationFailure      = "SQLSTATE 40001"
+	mysqlDeadlockCode         = "Error 1213"
+	mysqlDeadlock             = "Deadlock found when trying to get lock"
+	mysqlLockWaitTimeout      = "Lock wait timeout exceeded"
+	sqliteLocked              = "database is locked"
+	duckDBWriteConflict       = "write-write conflict"
+	duckDBTransactionConflict = "TransactionContext Error: Conflict"
+	sqliteUniqueViolation     = "UNIQUE constraint failed"
+	postgresUniqueViolation   = "SQLSTATE 23505"
+	mysqlDuplicateCode        = "Error 1062"
+	mysqlDuplicateEntry       = "Duplicate entry"
+	duckDBDuplicateKey        = "Duplicate key"
+
+	errFmtNegativeCacheSize    = "orm: statement cache size for connection %q is %d, which is negative"
+	errFmtNoConnectionToSize   = "orm: no connection %q registered to size the statement cache of"
+	errFmtDocStoreCache        = "orm: connection %q is a document store, which has no SQL statements to cache"
+	errFmtNoStatementCache     = "orm: connection %q (%s) does not cache prepared statements; only SQLite, MySQL and MariaDB pools do"
+	errFmtUnknownDriver        = "orm: no dialect known for driver %q; use AddConnection with an explicit dialect"
+	errFmtOpening              = "orm: opening %s: %w"
+	errFmtOpeningReads         = "orm: opening %s for reads: %w"
+	errFmtOpeningWrites        = "orm: opening %s for writes: %w"
+	errDQSEnabled              = `the SQLite connection reads a double-quoted name that matches no column as a string (the DQS quirk), which hides misspelled columns; set _dqs=0 (modernc.org/sqlite) or use an SQLite built with SQLITE_DQS=0`
+	errFmtProbingDQS           = "probing SQLite's double-quoted strings: %w"
+	errFmtServerVersion        = "reading the server version: %w"
+	errNestedFailed            = "orm: a nested transaction failed, so the whole transaction rolled back"
+	errFmtCannotBegin          = "orm: connection %q cannot begin a transaction"
+	errReadOnly                = "orm: the context is read-only, so writes are refused"
+	errFmtNoConnection         = "orm: no connection %q registered (call orm.Open, orm.SetDefault or orm.AddConnection)"
+	reasonFmtNoTransactions    = "transactions on connection %q (%s has none)"
+	reasonFmtNoDocTransactions = "transactions on connection %q (%T has none)"
+	reasonFmtSQLOnly           = "a SQL-only operation on connection %q"
+)
+
+var (
+	deadlockMarkers = []string{
+		postgresDeadlock, serializationFailure, mysqlDeadlockCode,
+		mysqlDeadlock, mysqlLockWaitTimeout,
+		sqliteLocked, duckDBWriteConflict, duckDBTransactionConflict,
+	}
+	uniqueViolationMarkers = []string{sqliteUniqueViolation, postgresUniqueViolation, mysqlDuplicateCode, mysqlDuplicateEntry, duckDBDuplicateKey}
 )
 
 // DefaultConnection is the connection used by tables that don't name one.
@@ -76,21 +140,21 @@ func register(name string, c Conn) {
 }
 
 func SetStatementCacheSize(name string, size int) error {
-	if size < 0 {
-		return fmt.Errorf("orm: statement cache size for connection %q is %d, which is negative", name, size)
+	if size < noStatementCache {
+		return fmt.Errorf(errFmtNegativeCacheSize, name, size)
 	}
 	connMu.RLock()
 	c, ok := conns[name]
 	connMu.RUnlock()
 	if !ok {
-		return fmt.Errorf("orm: no connection %q registered to size the statement cache of", name)
+		return fmt.Errorf(errFmtNoConnectionToSize, name)
 	}
 	if c.Doc != nil {
-		return fmt.Errorf("orm: connection %q is a document store, which has no SQL statements to cache", name)
+		return fmt.Errorf(errFmtDocStoreCache, name)
 	}
 	next := newConn(c.DB, c.Read, c.Dialect, size)
-	if size > 0 && next.stmts == nil {
-		return fmt.Errorf("orm: connection %q (%s) does not cache prepared statements; only SQLite, MySQL and MariaDB pools do", name, c.Dialect.Name())
+	if size > noStatementCache && next.stmts == nil {
+		return fmt.Errorf(errFmtNoStatementCache, name, c.Dialect.Name())
 	}
 	register(name, next)
 	return nil
@@ -172,11 +236,11 @@ var (
 func Open(name, driver, dsn string) (*sql.DB, error) {
 	d, ok := DialectFor(driver)
 	if !ok {
-		return nil, fmt.Errorf("orm: no dialect known for driver %q; use AddConnection with an explicit dialect", driver)
+		return nil, fmt.Errorf(errFmtUnknownDriver, driver)
 	}
 	db, d, err := openPool(driver, dsn, d)
 	if err != nil {
-		return nil, fmt.Errorf("orm: opening %s: %w", name, err)
+		return nil, fmt.Errorf(errFmtOpening, name, err)
 	}
 	AddConnection(name, db, d)
 	return db, nil
@@ -187,9 +251,9 @@ func Open(name, driver, dsn string) (*sql.DB, error) {
 func openPool(driver, dsn string, d Dialect) (*sql.DB, Dialect, error) {
 	switch {
 	case d == MySQL || d == MariaDB:
-		dsn = withParam(dsn, "clientFoundRows", "true")
-	case driver == "sqlite":
-		dsn = withParam(dsn, "_dqs", "0")
+		dsn = withParam(dsn, paramClientFoundRows, paramOn)
+	case driver == driverModernSQLite:
+		dsn = withParam(dsn, paramDQS, paramOff)
 	}
 	db, err := sql.Open(driver, dsn)
 	if err != nil {
@@ -206,13 +270,13 @@ func openPool(driver, dsn string, d Dialect) (*sql.DB, Dialect, error) {
 
 // withParam adds key=value to dsn's query unless it sets key already.
 func withParam(dsn, key, value string) string {
-	if strings.Contains(dsn, key+"=") {
+	if strings.Contains(dsn, key+dsnAssign) {
 		return dsn
 	}
-	if strings.Contains(dsn, "?") {
-		return dsn + "&" + key + "=" + value
+	if strings.Contains(dsn, dsnQueryStart) {
+		return dsn + dsnParamSeparator + key + dsnAssign + value
 	}
-	return dsn + "?" + key + "=" + value
+	return dsn + dsnQueryStart + key + dsnAssign + value
 }
 
 // refuseDoubleQuotedStrings fails when the connection reads a double-quoted
@@ -221,14 +285,14 @@ func refuseDoubleQuotedStrings(db *sql.DB) error {
 	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 	defer cancel()
 	var v any
-	err := db.QueryRowContext(ctx, `SELECT "storm_dqs_probe"`).Scan(&v)
+	err := db.QueryRowContext(ctx, dqsProbe).Scan(&v)
 	switch {
 	case err == nil:
-		return errors.New(`the SQLite connection reads a double-quoted name that matches no column as a string (the DQS quirk), which hides misspelled columns; set _dqs=0 (modernc.org/sqlite) or use an SQLite built with SQLITE_DQS=0`)
-	case strings.Contains(err.Error(), "no such column"):
+		return errors.New(errDQSEnabled)
+	case strings.Contains(err.Error(), sqliteNoSuchColumn):
 		return nil
 	}
-	return fmt.Errorf("probing SQLite's double-quoted strings: %w", err)
+	return fmt.Errorf(errFmtProbingDQS, err)
 }
 
 // probeTimeout bounds each query Open runs to learn about the server.
@@ -244,10 +308,10 @@ func flavour(d Dialect, db *sql.DB) (Dialect, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 	defer cancel()
 	var version string
-	if err := db.QueryRowContext(ctx, "SELECT VERSION()").Scan(&version); err != nil {
-		return nil, fmt.Errorf("reading the server version: %w", err)
+	if err := db.QueryRowContext(ctx, selectVersion).Scan(&version); err != nil {
+		return nil, fmt.Errorf(errFmtServerVersion, err)
 	}
-	if strings.Contains(strings.ToLower(version), "mariadb") {
+	if strings.Contains(strings.ToLower(version), mariaDBVersionMarker) {
 		return MariaDB, nil
 	}
 	return MySQL, nil
@@ -262,15 +326,15 @@ func SetDefault(db DB, d Dialect) { AddConnection(DefaultConnection, db, d) }
 func OpenReadWrite(name, driver, readDSN, writeDSN string) (*sql.DB, error) {
 	d, ok := DialectFor(driver)
 	if !ok {
-		return nil, fmt.Errorf("orm: no dialect known for driver %q; use AddConnection with an explicit dialect", driver)
+		return nil, fmt.Errorf(errFmtUnknownDriver, driver)
 	}
 	read, _, err := openPool(driver, readDSN, d)
 	if err != nil {
-		return nil, fmt.Errorf("orm: opening %s for reads: %w", name, err)
+		return nil, fmt.Errorf(errFmtOpeningReads, name, err)
 	}
 	write, d, err := openPool(driver, writeDSN, d)
 	if err != nil {
-		return nil, errors.Join(fmt.Errorf("orm: opening %s for writes: %w", name, err), read.Close())
+		return nil, errors.Join(fmt.Errorf(errFmtOpeningWrites, name, err), read.Close())
 	}
 	register(name, newConn(write, read, d, defaultStatementCacheSize))
 	return write, nil
@@ -310,7 +374,7 @@ type DocTransactor interface {
 // ErrNestedFailed is returned by a transaction without savepoints
 // (document stores, DuckDB) whose nested transaction failed: with nothing
 // to undo the nested part alone, the whole transaction rolled back.
-var ErrNestedFailed = errors.New("orm: a nested transaction failed, so the whole transaction rolled back")
+var ErrNestedFailed = errors.New(errNestedFailed)
 
 type txKey struct{}
 
@@ -345,7 +409,7 @@ func txOn(ctx context.Context, conn string) (*txState, bool) {
 
 // TransactionOn is Transaction for a named connection.
 func TransactionOn(ctx context.Context, name string, fn func(ctx context.Context) error) (err error) {
-	return TransactionAttemptsOn(ctx, name, 1, fn)
+	return TransactionAttemptsOn(ctx, name, singleAttempt, fn)
 }
 
 // RetryingTransaction is Transaction that re-runs fn when the database
@@ -364,7 +428,7 @@ func RetryingTransactionOn(ctx context.Context, name string, attempts int, fn fu
 func TransactionAttemptsOn(ctx context.Context, name string, attempts int, fn func(ctx context.Context) error) error {
 	for {
 		err := TransactionOnce(ctx, name, fn)
-		if err == nil || attempts <= 1 || !IsDeadlock(err) {
+		if err == nil || attempts <= singleAttempt || !IsDeadlock(err) {
 			return err
 		}
 		attempts--
@@ -390,13 +454,13 @@ func TransactionOnce(ctx context.Context, name string, fn func(ctx context.Conte
 		return docTransaction(ctx, name, c, fn)
 	}
 	if _, ok := c.Dialect.(noTransactions); ok {
-		return &ErrNotTranslatable{Reason: fmt.Sprintf("transactions on connection %q (%s has none)", name, c.Dialect.Name())}
+		return &ErrNotTranslatable{Reason: fmt.Sprintf(reasonFmtNoTransactions, name, c.Dialect.Name())}
 	}
 	beginner, ok := c.DB.(interface {
 		BeginTx(context.Context, *sql.TxOptions) (*sql.Tx, error)
 	})
 	if !ok {
-		return fmt.Errorf("orm: connection %q cannot begin a transaction", name)
+		return fmt.Errorf(errFmtCannotBegin, name)
 	}
 	tx, err := beginner.BeginTx(ctx, nil)
 	if err != nil {
@@ -430,7 +494,7 @@ func TransactionOnce(ctx context.Context, name string, fn func(ctx context.Conte
 func docTransaction(ctx context.Context, name string, c Conn, fn func(ctx context.Context) error) error {
 	tr, ok := c.Doc.(DocTransactor)
 	if !ok {
-		return &ErrNotTranslatable{Reason: fmt.Sprintf("transactions on connection %q (%T has none)", name, c.Doc)}
+		return &ErrNotTranslatable{Reason: fmt.Sprintf(reasonFmtNoDocTransactions, name, c.Doc)}
 	}
 	st := &txState{conn: c, flat: true, after: new([]func(context.Context))}
 	err := tr.Transaction(ctx, func(tctx context.Context) error {
@@ -476,14 +540,14 @@ func SupportsTransactions(ctx context.Context, name string) (bool, error) {
 
 // savepoint runs a nested transaction (DB::transaction inside another).
 func savepoint(ctx context.Context, name string, parent *txState, fn func(ctx context.Context) error) (err error) {
-	sp := fmt.Sprintf("trans%d", parent.depth+2)
-	if _, err := parent.conn.DB.ExecContext(ctx, "SAVEPOINT "+sp); err != nil {
+	sp := fmt.Sprintf(savepointNameFmt, parent.depth+firstSavepointLevel)
+	if _, err := parent.conn.DB.ExecContext(ctx, sqltext.Savepoint+sp); err != nil {
 		return err
 	}
 	mark := len(*parent.after)
-	child := &txState{conn: parent.conn, depth: parent.depth + 1, after: parent.after}
+	child := &txState{conn: parent.conn, depth: parent.depth + nestingStep, after: parent.after}
 	rollback := func() {
-		_, _ = parent.conn.DB.ExecContext(ctx, "ROLLBACK TO SAVEPOINT "+sp)
+		_, _ = parent.conn.DB.ExecContext(ctx, sqltext.RollbackToSavepoint+sp)
 		*parent.after = (*parent.after)[:mark]
 	}
 	defer func() {
@@ -496,7 +560,7 @@ func savepoint(ctx context.Context, name string, parent *txState, fn func(ctx co
 		rollback()
 		return err
 	}
-	_, err = parent.conn.DB.ExecContext(ctx, "RELEASE SAVEPOINT "+sp)
+	_, err = parent.conn.DB.ExecContext(ctx, sqltext.ReleaseSavepoint+sp)
 	return err
 }
 
@@ -622,15 +686,11 @@ func IsDeadlock(err error) bool {
 	if err == nil {
 		return false
 	}
-	if labeled, ok := errors.AsType[mongo.LabeledError](err); ok && labeled.HasErrorLabel("TransientTransactionError") {
+	if labeled, ok := errors.AsType[mongo.LabeledError](err); ok && labeled.HasErrorLabel(mongoTransientTransaction) {
 		return true
 	}
 	msg := err.Error()
-	for _, s := range []string{
-		"SQLSTATE 40P01", "SQLSTATE 40001", "Error 1213",
-		"Deadlock found when trying to get lock", "Lock wait timeout exceeded",
-		"database is locked", "write-write conflict", "TransactionContext Error: Conflict",
-	} {
+	for _, s := range deadlockMarkers {
 		if strings.Contains(msg, s) {
 			return true
 		}
@@ -639,7 +699,7 @@ func IsDeadlock(err error) bool {
 }
 
 // ErrReadOnly is the error a write returns under a ReadOnly context.
-var ErrReadOnly = errors.New("orm: the context is read-only, so writes are refused")
+var ErrReadOnly = errors.New(errReadOnly)
 
 type readOnlyKey struct{}
 
@@ -668,7 +728,7 @@ func IsUniqueViolation(err error) bool {
 		return true
 	}
 	msg := err.Error()
-	for _, s := range []string{"UNIQUE constraint failed", "SQLSTATE 23505", "Error 1062", "Duplicate entry", "Duplicate key"} {
+	for _, s := range uniqueViolationMarkers {
 		if strings.Contains(msg, s) {
 			return true
 		}
@@ -700,7 +760,7 @@ func lookup(ctx context.Context, name string) (Conn, error) {
 	c, ok := conns[name]
 	connMu.RUnlock()
 	if !ok {
-		return Conn{}, fmt.Errorf("orm: no connection %q registered (call orm.Open, orm.SetDefault or orm.AddConnection)", name)
+		return Conn{}, fmt.Errorf(errFmtNoConnection, name)
 	}
 	if held, ok := connScopedValue[*sql.Conn](ctx, heldKey{}, name); ok {
 		c.DB, c.Read, c.stmts, c.readStmts = held, nil, nil, nil
@@ -717,7 +777,7 @@ func sqlConn(ctx context.Context, name string) (Conn, error) {
 		return Conn{}, err
 	}
 	if c.Doc != nil {
-		return Conn{}, &ErrNotTranslatable{Reason: fmt.Sprintf("a SQL-only operation on connection %q", name)}
+		return Conn{}, &ErrNotTranslatable{Reason: fmt.Sprintf(reasonFmtSQLOnly, name)}
 	}
 	return c, nil
 }

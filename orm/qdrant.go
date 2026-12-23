@@ -16,6 +16,131 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/stubbedev/storm/internal/engine"
+)
+
+const (
+	qdrantKeySize          = "size"
+	qdrantKeyDistance      = "distance"
+	qdrantKeyVectors       = "vectors"
+	qdrantKeyKeys          = "keys"
+	qdrantKeyFilter        = "filter"
+	qdrantKeyFieldName     = "field_name"
+	qdrantKeyFieldSchema   = "field_schema"
+	qdrantKeyVector        = "vector"
+	qdrantKeyLimit         = "limit"
+	qdrantKeyWithPayload   = "with_payload"
+	qdrantKeyWithVector    = "with_vector"
+	qdrantKeyOffset        = "offset"
+	qdrantKeyOrderBy       = "order_by"
+	qdrantKeyPoints        = "points"
+	qdrantKeyUpdateVectors = "update_vectors"
+	qdrantKeyID            = "id"
+	qdrantKeyUpsert        = "upsert"
+	qdrantKeyPayload       = "payload"
+	qdrantKeyIDs           = "ids"
+	qdrantKeySetPayload    = "set_payload"
+	qdrantKeyDeletePayload = "delete_payload"
+	qdrantKeyOperations    = "operations"
+	qdrantKeyExact         = "exact"
+	qdrantKeyMust          = "must"
+	qdrantKeyHasID         = "has_id"
+	qdrantKeyMustNot       = "must_not"
+	qdrantKeyIsEmpty       = "is_empty"
+	qdrantKeyKey           = "key"
+	qdrantKeyRange         = "range"
+	qdrantKeyMatch         = "match"
+	qdrantKeyAny           = "any"
+	qdrantKeyValue         = "value"
+	qdrantKeyShould        = "should"
+)
+
+const (
+	qdrantRangeGt  = "gt"
+	qdrantRangeGte = "gte"
+	qdrantRangeLt  = "lt"
+	qdrantRangeLte = "lte"
+)
+
+const (
+	qdrantKeywordSchema  = "keyword"
+	qdrantTextSchema     = "text"
+	qdrantUUIDSchema     = "uuid"
+	qdrantIntegerSchema  = "integer"
+	qdrantFloatSchema    = "float"
+	qdrantBoolSchema     = "bool"
+	qdrantDatetimeSchema = "datetime"
+)
+
+const (
+	qdrantEuclid = "Euclid"
+	qdrantCosine = "Cosine"
+	qdrantDot    = "Dot"
+)
+
+const (
+	qdrantPathSeparator     = "/"
+	qdrantCollectionsPath   = "/collections"
+	qdrantWait              = "?wait=true"
+	qdrantPointsPath        = "/points"
+	qdrantIndexPath         = "/index"
+	qdrantPayloadDeletePath = qdrantPointsPath + "/payload/delete"
+	qdrantSearchPath        = qdrantPointsPath + "/search"
+	qdrantScrollPath        = qdrantPointsPath + "/scroll"
+	qdrantBatchPath         = qdrantPointsPath + "/batch"
+	qdrantDeletePath        = qdrantPointsPath + "/delete"
+	qdrantCountPath         = qdrantPointsPath + "/count"
+	noSuffix                = ""
+	contentTypeHeader       = "Content-Type"
+	jsonContentType         = "application/json"
+	qdrantTimeout           = 30 * time.Second
+)
+
+const (
+	noStatus      = 0
+	noVectorSize  = 0
+	singleField   = 1
+	singleOrder   = 1
+	liftedPart    = 1
+	resumePoint   = 1
+	minPointID    = 0
+	uuidPatternRE = `^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`
+)
+
+const (
+	onQdrant                  = " on Qdrant"
+	reasonRenameCollection    = "renaming a Qdrant collection (Qdrant has no rename; create the new one and copy the points)"
+	reasonRenameField         = "renaming a Qdrant payload field (Qdrant cannot move values between keys)"
+	reasonCompositePrimaryKey = "a multi-column primary key on Qdrant (the point id is one column)"
+	reasonUniqueIndexes       = "unique indexes on Qdrant"
+	reasonMultiFieldIndexes   = "multi-field indexes on Qdrant"
+	reasonIndexEachField      = " (index each field)"
+	reasonPayloadIndexKind    = "a payload index on %s, a field of kind %s; declare it with its type in the same blueprint, e.g. t.Integer(%q).Index()"
+	reasonQdrantOrders        = "more than one order (Qdrant orders by payload field or by vector)"
+	reasonDescendingOrder     = "descending order (Qdrant order_by is ascending; store a negated field to sort descending)"
+	reasonNullsFirst          = "NULLs first (Qdrant sorts points without "
+	reasonNullsFirstEnd       = " last)"
+	reasonUpsertKey           = "upserting on Qdrant by %v (Qdrant matches only the point id %q)"
+	reasonUpdateByVector      = "updating by vector search"
+	reasonQdrantIncrements    = "increments on Qdrant, which has no atomic payload arithmetic"
+	reasonDeleteByVector      = "deleting by vector search"
+	reasonQdrantAggregates    = "aggregates on Qdrant (it has no server-side aggregation)"
+	reasonQdrantBinary        = "binary values on Qdrant (payloads are JSON; store them as text)"
+	noVectorsDescription      = "no vectors"
+	fmtVectorDescription      = "%d-dimension %s vectors"
+	fmtPointIDsExist          = "point ids %v exist"
+	fmtPointIDRepeats         = "point id %v repeats in one write"
+	errFmtQdrantHTTP          = "orm: qdrant %s %s: %d: %s"
+	errFmtQdrantVectors       = "orm: qdrant collection %s exists with %s, not %d-dimension %s vectors"
+	errFmtQdrantDistance      = "orm: qdrant collection %s uses the unsupported distance %s"
+	errFmtQdrantFindNoKey     = "orm: qdrant find on %s: the plan names no key column"
+	errFmtQdrantUpsert        = "orm: qdrant upsert into %s: %w"
+	errFmtQdrantPointNoKey    = "orm: qdrant insert into %s: every point needs a key in %q"
+	errFmtQdrantPointKey      = "orm: qdrant insert into %s: key %s: %w"
+	errFmtQdrantPointField    = "orm: qdrant insert into %s: field %s: %w"
+	errFmtQdrantPointID       = "%v is not a Qdrant point id (a UUID or an unsigned integer); use key_type=uuid"
+	errFmtQdrantUpdate        = "orm: qdrant update on %s: %w"
 )
 
 // QdrantStore runs the typed builder against a Qdrant vector database, over
@@ -44,8 +169,8 @@ type QdrantStore struct {
 // query's WithKey) is its point id: a UUID or an unsigned integer.
 func OpenQdrant(name, baseURL string) (*QdrantStore, error) {
 	s := &QdrantStore{
-		base: strings.TrimSuffix(baseURL, "/"),
-		http: &http.Client{Timeout: 30 * time.Second},
+		base: strings.TrimSuffix(baseURL, qdrantPathSeparator),
+		http: &http.Client{Timeout: qdrantTimeout},
 	}
 	AddDocStore(name, s)
 	return s, nil
@@ -61,7 +186,7 @@ type qdrantHTTPError struct {
 }
 
 func (e *qdrantHTTPError) Error() string {
-	return fmt.Sprintf("orm: qdrant %s %s: %d: %s", e.method, e.path, e.status, e.body)
+	return fmt.Sprintf(errFmtQdrantHTTP, e.method, e.path, e.status, e.body)
 }
 
 // qdrantStatus reports err's HTTP status when err is a Qdrant REST error.
@@ -69,10 +194,10 @@ func qdrantStatus(err error) (int, bool) {
 	if e, ok := errors.AsType[*qdrantHTTPError](err); ok {
 		return e.status, true
 	}
-	return 0, false
+	return noStatus, false
 }
 
-var qdrantDistances = map[VectorMetric]string{L2: "Euclid", Cosine: "Cosine", InnerProduct: "Dot"}
+var qdrantDistances = map[VectorMetric]string{L2: qdrantEuclid, Cosine: qdrantCosine, InnerProduct: qdrantDot}
 
 // EnsureCollection creates the collection if it is missing, with the
 // given vector size and distance metric. An existing collection must have
@@ -89,7 +214,7 @@ func (s *QdrantStore) EnsureCollection(ctx context.Context, table string, dim in
 		return err
 	}
 	if have.Vector == nil || have.Vector.Size != dim || have.Vector.Metric != metric {
-		return fmt.Errorf("orm: qdrant collection %s exists with %s, not %d-dimension %s vectors",
+		return fmt.Errorf(errFmtQdrantVectors,
 			table, describeVector(have.Vector), dim, qdrantDistances[metric])
 	}
 	return nil
@@ -97,12 +222,12 @@ func (s *QdrantStore) EnsureCollection(ctx context.Context, table string, dim in
 
 func describeVector(v *DocVector) string {
 	if v == nil {
-		return "no vectors"
+		return noVectorsDescription
 	}
-	return fmt.Sprintf("%d-dimension %s vectors", v.Size, qdrantDistances[v.Metric])
+	return fmt.Sprintf(fmtVectorDescription, v.Size, qdrantDistances[v.Metric])
 }
 
-func (s *QdrantStore) Engine() string { return "qdrant" }
+func (s *QdrantStore) Engine() string { return engine.Qdrant }
 
 func (s *QdrantStore) Collections(ctx context.Context) ([]string, error) {
 	var res qdrantResult[struct {
@@ -110,7 +235,7 @@ func (s *QdrantStore) Collections(ctx context.Context) ([]string, error) {
 			Name string `json:"name"`
 		} `json:"collections"`
 	}]
-	if err := s.do(ctx, http.MethodGet, "/collections", nil, &res); err != nil {
+	if err := s.do(ctx, http.MethodGet, qdrantCollectionsPath, nil, &res); err != nil {
 		return nil, err
 	}
 	names := make([]string, len(res.Result.Collections))
@@ -127,9 +252,9 @@ func (s *QdrantStore) Collections(ctx context.Context) ([]string, error) {
 func (s *QdrantStore) CreateCollection(ctx context.Context, c Collection) error {
 	vectors := map[string]any{}
 	if c.Vector != nil {
-		vectors = map[string]any{"size": c.Vector.Size, "distance": qdrantDistances[c.Vector.Metric]}
+		vectors = map[string]any{qdrantKeySize: c.Vector.Size, qdrantKeyDistance: qdrantDistances[c.Vector.Metric]}
 	}
-	if err := s.do(ctx, http.MethodPut, collectionPath(c.Name, ""), map[string]any{"vectors": vectors}, nil); err != nil {
+	if err := s.do(ctx, http.MethodPut, collectionPath(c.Name, noSuffix), map[string]any{qdrantKeyVectors: vectors}, nil); err != nil {
 		return err
 	}
 	for _, idx := range c.Indexes {
@@ -156,14 +281,14 @@ func (s *QdrantStore) DescribeCollection(ctx context.Context, name string) (Coll
 			DataType string `json:"data_type"`
 		} `json:"payload_schema"`
 	}]
-	if err := s.do(ctx, http.MethodGet, collectionPath(name, ""), nil, &res); err != nil {
+	if err := s.do(ctx, http.MethodGet, collectionPath(name, noSuffix), nil, &res); err != nil {
 		return Collection{}, err
 	}
 	c := Collection{Name: name}
-	if v := res.Result.Config.Params.Vectors; v.Size > 0 {
+	if v := res.Result.Config.Params.Vectors; v.Size > noVectorSize {
 		metric, ok := metricOf(v.Distance)
 		if !ok {
-			return Collection{}, fmt.Errorf("orm: qdrant collection %s uses the unsupported distance %s", name, v.Distance)
+			return Collection{}, fmt.Errorf(errFmtQdrantDistance, name, v.Distance)
 		}
 		c.Vector = &DocVector{Size: v.Size, Metric: metric}
 	}
@@ -171,46 +296,46 @@ func (s *QdrantStore) DescribeCollection(ctx context.Context, name string) (Coll
 		dataType := res.Result.PayloadSchema[field].DataType
 		f := DocField{Name: field, Kind: qdrantKinds[dataType], Nullable: true}
 		c.Fields = append(c.Fields, f)
-		c.Indexes = append(c.Indexes, DocIndex{Name: field, Fields: []DocField{f}, Text: dataType == "text"})
+		c.Indexes = append(c.Indexes, DocIndex{Name: field, Fields: []DocField{f}, Text: dataType == qdrantTextSchema})
 	}
 	return c, nil
 }
 
-func metricOf(distance string) (VectorMetric, bool) {
+func metricOf(distance string) (metric VectorMetric, found bool) {
 	for m, d := range qdrantDistances {
 		if d == distance {
 			return m, true
 		}
 	}
-	return 0, false
+	return metric, found
 }
 
 // qdrantKinds maps payload index types to field kinds; qdrantSchemas is
 // the reverse for the kinds Qdrant can index.
 var (
 	qdrantKinds = map[string]FieldKind{
-		"keyword": KindString, "text": KindString, "uuid": KindString, "integer": KindInt,
-		"float": KindFloat, "bool": KindBool, "datetime": KindTime,
+		qdrantKeywordSchema: KindString, qdrantTextSchema: KindString, qdrantUUIDSchema: KindString, qdrantIntegerSchema: KindInt,
+		qdrantFloatSchema: KindFloat, qdrantBoolSchema: KindBool, qdrantDatetimeSchema: KindTime,
 	}
 	qdrantSchemas = map[FieldKind]string{
-		KindString: "keyword", KindInt: "integer", KindFloat: "float", KindBool: "bool", KindTime: "datetime",
+		KindString: qdrantKeywordSchema, KindInt: qdrantIntegerSchema, KindFloat: qdrantFloatSchema, KindBool: qdrantBoolSchema, KindTime: qdrantDatetimeSchema,
 	}
 )
 
 func (s *QdrantStore) RenameCollection(context.Context, string, string) error {
-	return &ErrNotTranslatable{Reason: "renaming a Qdrant collection (Qdrant has no rename; create the new one and copy the points)"}
+	return &ErrNotTranslatable{Reason: reasonRenameCollection}
 }
 
 // SetFields accepts any fields: Qdrant payloads are schemaless.
 func (s *QdrantStore) SetFields(context.Context, string, []DocField) error { return nil }
 
 func (s *QdrantStore) DropFields(ctx context.Context, collection string, fields []string) error {
-	return s.do(ctx, http.MethodPost, collectionPath(collection, "/points/payload/delete?wait=true"),
-		map[string]any{"keys": fields, "filter": map[string]any{}}, nil)
+	return s.do(ctx, http.MethodPost, collectionPath(collection, qdrantPayloadDeletePath+qdrantWait),
+		map[string]any{qdrantKeyKeys: fields, qdrantKeyFilter: map[string]any{}}, nil)
 }
 
 func (s *QdrantStore) RenameField(context.Context, string, string, string) error {
-	return &ErrNotTranslatable{Reason: "renaming a Qdrant payload field (Qdrant cannot move values between keys)"}
+	return &ErrNotTranslatable{Reason: reasonRenameField}
 }
 
 // CreateIndex creates a payload index on the index's single field, typed
@@ -218,42 +343,42 @@ func (s *QdrantStore) RenameField(context.Context, string, string, string) error
 // or multi-field indexes.
 func (s *QdrantStore) CreateIndex(ctx context.Context, collection string, idx DocIndex) error {
 	switch {
-	case idx.Primary && len(idx.Fields) == 1:
+	case idx.Primary && len(idx.Fields) == singleField:
 		return nil
 	case idx.Primary:
-		return &ErrNotTranslatable{Reason: "a multi-column primary key on Qdrant (the point id is one column)"}
+		return &ErrNotTranslatable{Reason: reasonCompositePrimaryKey}
 	case idx.Unique:
-		return &ErrNotTranslatable{Reason: "unique indexes on Qdrant"}
-	case len(idx.Fields) != 1:
-		return &ErrNotTranslatable{Reason: "multi-field indexes on Qdrant (index each field)"}
+		return &ErrNotTranslatable{Reason: reasonUniqueIndexes}
+	case len(idx.Fields) != singleField:
+		return &ErrNotTranslatable{Reason: reasonMultiFieldIndexes + reasonIndexEachField}
 	}
-	f := idx.Fields[0]
+	f := idx.Fields[firstIndex]
 	schema, ok := qdrantSchemas[f.Kind]
 	if idx.Text {
-		schema, ok = "text", f.Kind == KindString
+		schema, ok = qdrantTextSchema, f.Kind == KindString
 	}
 	if !ok {
-		return &ErrNotTranslatable{Reason: fmt.Sprintf("a payload index on %s, a field of kind %s; declare it with its type in the same blueprint, e.g. t.Integer(%q).Index()", f.Name, f.Kind, f.Name)}
+		return &ErrNotTranslatable{Reason: fmt.Sprintf(reasonPayloadIndexKind, f.Name, f.Kind, f.Name)}
 	}
-	return s.do(ctx, http.MethodPut, collectionPath(collection, "/index?wait=true"),
-		map[string]any{"field_name": f.Name, "field_schema": schema}, nil)
+	return s.do(ctx, http.MethodPut, collectionPath(collection, qdrantIndexPath+qdrantWait),
+		map[string]any{qdrantKeyFieldName: f.Name, qdrantKeyFieldSchema: schema}, nil)
 }
 
 func (s *QdrantStore) DropIndex(ctx context.Context, collection string, idx DocIndex) error {
-	if len(idx.Fields) != 1 {
-		return &ErrNotTranslatable{Reason: "multi-field indexes on Qdrant"}
+	if len(idx.Fields) != singleField {
+		return &ErrNotTranslatable{Reason: reasonMultiFieldIndexes}
 	}
-	return s.do(ctx, http.MethodDelete, collectionPath(collection, "/index/"+url.PathEscape(idx.Fields[0].Name)+"?wait=true"), nil, nil)
+	return s.do(ctx, http.MethodDelete, collectionPath(collection, qdrantIndexPath+qdrantPathSeparator+url.PathEscape(idx.Fields[firstIndex].Name)+qdrantWait), nil, nil)
 }
 
 // collectionPath is the REST path of a collection, with suffix appended.
 func collectionPath(table, suffix string) string {
-	return "/collections/" + url.PathEscape(table) + suffix
+	return qdrantCollectionsPath + qdrantPathSeparator + url.PathEscape(table) + suffix
 }
 
 // DropCollection removes a collection (dropIfExists in a migration).
 func (s *QdrantStore) DropCollection(ctx context.Context, table string) error {
-	err := s.do(ctx, http.MethodDelete, collectionPath(table, ""), nil, nil)
+	err := s.do(ctx, http.MethodDelete, collectionPath(table, noSuffix), nil, nil)
 	if status, ok := qdrantStatus(err); ok && status == http.StatusNotFound {
 		return nil
 	}
@@ -273,13 +398,13 @@ func (s *QdrantStore) do(ctx context.Context, method, path string, body any, out
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(contentTypeHeader, jsonContentType)
 	res, err := s.http.Do(req)
 	if err != nil {
 		return err
 	}
 	defer res.Body.Close()
-	if res.StatusCode >= 300 {
+	if res.StatusCode >= http.StatusMultipleChoices {
 		b, _ := io.ReadAll(res.Body)
 		return &qdrantHTTPError{method: method, path: path, status: res.StatusCode, body: string(b)}
 	}
@@ -321,8 +446,8 @@ type qdrantResult[T any] struct {
 
 func (s *QdrantStore) FindDocs(ctx context.Context, p Plan) ([]map[string]any, error) {
 	table, key := p.Table, p.Key
-	if key == "" {
-		return nil, fmt.Errorf("orm: qdrant find on %s: the plan names no key column", table)
+	if key == noKey {
+		return nil, fmt.Errorf(errFmtQdrantFindNoKey, table)
 	}
 	var after any
 	if p.Vector == nil && keyOrdered(p, key) {
@@ -336,14 +461,14 @@ func (s *QdrantStore) FindDocs(ctx context.Context, p Plan) ([]map[string]any, e
 	if p.Vector != nil {
 		return s.search(ctx, p, filter)
 	}
-	if len(p.Orders) > 1 {
-		return nil, &ErrNotTranslatable{Reason: "more than one order (Qdrant orders by payload field or by vector)"}
+	if len(p.Orders) > singleOrder {
+		return nil, &ErrNotTranslatable{Reason: reasonQdrantOrders}
 	}
 	docs, err := s.scroll(ctx, p, filter, after)
 	if err != nil {
 		return nil, err
 	}
-	if len(p.Columns) > 0 {
+	if len(p.Columns) > emptyLen {
 		keep := map[string]bool{}
 		for _, c := range p.Columns {
 			keep[c] = true
@@ -384,7 +509,7 @@ func pointsToDocs(points []qdrantPoint, key string) []map[string]any {
 // ordered by the key ascending. Qdrant scrolls in that order natively,
 // with no payload index.
 func keyOrdered(p Plan, key string) bool {
-	return len(p.Orders) == 0 || len(p.Orders) == 1 && p.Orders[0].Column == key && !p.Orders[0].Desc
+	return len(p.Orders) == emptyLen || len(p.Orders) == singleOrder && p.Orders[firstIndex].Column == key && !p.Orders[firstIndex].Desc
 }
 
 // liftKeyset takes a top-level "key > x" condition (keyset pagination,
@@ -393,7 +518,7 @@ func keyOrdered(p Plan, key string) bool {
 func liftKeyset(where Node, key string) (Node, any) {
 	isAfter := func(n Node) (any, bool) {
 		f, ok := n.(Field)
-		return f.Value, ok && f.Column == key && f.Op == ">"
+		return f.Value, ok && f.Column == key && f.Op == string(Gt)
 	}
 	if v, ok := isAfter(where); ok {
 		return nil, v
@@ -404,7 +529,7 @@ func liftKeyset(where Node, key string) (Node, any) {
 	}
 	for i, part := range c.Parts {
 		if v, ok := isAfter(part); ok {
-			return Composite{Parts: slices.Delete(slices.Clone(c.Parts), i, i+1)}, v
+			return Composite{Parts: slices.Delete(slices.Clone(c.Parts), i, i+liftedPart)}, v
 		}
 	}
 	return where, nil
@@ -415,19 +540,19 @@ func liftKeyset(where Node, key string) (Node, any) {
 // returns every row.
 func (s *QdrantStore) search(ctx context.Context, p Plan, filter map[string]any) ([]map[string]any, error) {
 	page := p.Limit
-	if page == 0 {
+	if page == noLimit {
 		page = scrollBatch
 	}
-	body := map[string]any{"vector": p.Vector.Floats, "limit": page, "with_payload": true, "filter": filter}
+	body := map[string]any{qdrantKeyVector: p.Vector.Floats, qdrantKeyLimit: page, qdrantKeyWithPayload: true, qdrantKeyFilter: filter}
 	var docs []map[string]any
 	for offset := p.Offset; ; offset += page {
-		body["offset"] = offset
+		body[qdrantKeyOffset] = offset
 		var res qdrantResult[[]qdrantPoint]
-		if err := s.do(ctx, http.MethodPost, collectionPath(p.Table, "/points/search"), body, &res); err != nil {
+		if err := s.do(ctx, http.MethodPost, collectionPath(p.Table, qdrantSearchPath), body, &res); err != nil {
 			return nil, err
 		}
 		docs = append(docs, pointsToDocs(res.Result, p.Key)...)
-		if p.Limit > 0 || len(res.Result) < page {
+		if p.Limit > noLimit || len(res.Result) < page {
 			return docs, nil
 		}
 	}
@@ -443,22 +568,22 @@ const scrollBatch = 256
 // point, so the read is sized by a count instead.
 func (s *QdrantStore) scroll(ctx context.Context, p Plan, filter map[string]any, after any) ([]map[string]any, error) {
 	table, key := p.Table, p.Key
-	want := 0
-	if p.Limit > 0 {
+	want := noLimit
+	if p.Limit > noLimit {
 		want = p.Offset + p.Limit
 	}
-	body := map[string]any{"with_payload": true, "with_vector": false, "filter": filter}
-	if len(p.Orders) == 1 {
-		if p.Orders[0].Desc {
-			return nil, &ErrNotTranslatable{Reason: "descending order (Qdrant order_by is ascending; store a negated field to sort descending)"}
+	body := map[string]any{qdrantKeyWithPayload: true, qdrantKeyWithVector: false, qdrantKeyFilter: filter}
+	if len(p.Orders) == singleOrder {
+		if p.Orders[firstIndex].Desc {
+			return nil, &ErrNotTranslatable{Reason: reasonDescendingOrder}
 		}
-		if p.Orders[0].Nulls == NullsFirst {
-			return nil, &ErrNotTranslatable{Reason: "NULLs first (Qdrant sorts points without " + p.Orders[0].Column + " last)"}
+		if p.Orders[firstIndex].Nulls == NullsFirst {
+			return nil, &ErrNotTranslatable{Reason: reasonNullsFirst + p.Orders[firstIndex].Column + reasonNullsFirstEnd}
 		}
-		body["order_by"] = p.Orders[0].Column
-		if want == 0 {
+		body[qdrantKeyOrderBy] = p.Orders[firstIndex].Column
+		if want == noLimit {
 			n, err := s.CountDocs(ctx, p)
-			if err != nil || n == 0 {
+			if err != nil || n == noCount {
 				return nil, err
 			}
 			want = int(n)
@@ -466,46 +591,46 @@ func (s *QdrantStore) scroll(ctx context.Context, p Plan, filter map[string]any,
 	}
 	skipAfter := after != nil
 	if skipAfter {
-		body["offset"] = after
-		if want > 0 {
+		body[qdrantKeyOffset] = after
+		if want > noLimit {
 			want++
 		}
 	}
 	var docs []map[string]any
-	for want == 0 || len(docs) < want {
+	for want == noLimit || len(docs) < want {
 		batch := scrollBatch
-		if want > 0 {
+		if want > noLimit {
 			batch = min(batch, want-len(docs))
 		}
-		if len(p.Orders) == 1 {
+		if len(p.Orders) == singleOrder {
 			batch = want
 		}
-		body["limit"] = batch
+		body[qdrantKeyLimit] = batch
 		var res qdrantResult[struct {
 			Points []qdrantPoint `json:"points"`
 			Next   any           `json:"next_page_offset"`
 		}]
-		if err := s.do(ctx, http.MethodPost, collectionPath(table, "/points/scroll"), body, &res); err != nil {
+		if err := s.do(ctx, http.MethodPost, collectionPath(table, qdrantScrollPath), body, &res); err != nil {
 			return nil, err
 		}
 		docs = append(docs, pointsToDocs(res.Result.Points, key)...)
-		if res.Result.Next == nil || len(p.Orders) == 1 || len(res.Result.Points) == 0 {
+		if res.Result.Next == nil || len(p.Orders) == singleOrder || len(res.Result.Points) == emptyLen {
 			break
 		}
-		body["offset"] = res.Result.Next
+		body[qdrantKeyOffset] = res.Result.Next
 	}
-	if len(p.Orders) == 1 && len(docs) < want {
+	if len(p.Orders) == singleOrder && len(docs) < want {
 		rest, err := s.missingLast(ctx, p, want-len(docs))
 		if err != nil {
 			return nil, err
 		}
 		docs = append(docs, rest...)
 	}
-	if skipAfter && len(docs) > 0 && fmt.Sprint(docs[0][key]) == fmt.Sprint(after) {
-		docs = docs[1:]
+	if skipAfter && len(docs) > emptyLen && fmt.Sprint(docs[firstIndex][key]) == fmt.Sprint(after) {
+		docs = docs[resumePoint:]
 	}
 	docs = docs[min(p.Offset, len(docs)):]
-	if p.Limit > 0 && len(docs) > p.Limit {
+	if p.Limit > noLimit && len(docs) > p.Limit {
 		docs = docs[:p.Limit]
 	}
 	return docs, nil
@@ -515,7 +640,7 @@ func (s *QdrantStore) scroll(ctx context.Context, p Plan, filter map[string]any,
 // which Qdrant's order_by leaves out; they sort last, as NULLs do in
 // ascending Postgres order.
 func (s *QdrantStore) missingLast(ctx context.Context, p Plan, n int) ([]map[string]any, error) {
-	parts := []Node{NullTest{Column: p.Orders[0].Column}}
+	parts := []Node{NullTest{Column: p.Orders[firstIndex].Column}}
 	if p.Where != nil {
 		parts = append(parts, p.Where)
 	}
@@ -532,28 +657,28 @@ func (s *QdrantStore) missingLast(ctx context.Context, p Plan, n int) ([]map[str
 // so a concurrent insert of the same id can still win.
 func (s *QdrantStore) InsertDocs(ctx context.Context, table, key string, docs []map[string]any) error {
 	points, ids, err := qdrantPoints(table, key, docs)
-	if err != nil || len(points) == 0 {
+	if err != nil || len(points) == emptyLen {
 		return err
 	}
 	taken, err := s.existingIDs(ctx, table, ids)
 	if err != nil {
 		return err
 	}
-	if len(taken) > 0 {
-		return &DuplicateKeyError{Table: table, Key: key, Err: fmt.Errorf("point ids %v exist", slices.Sorted(maps.Keys(taken)))}
+	if len(taken) > emptyLen {
+		return &DuplicateKeyError{Table: table, Key: key, Err: fmt.Errorf(fmtPointIDsExist, slices.Sorted(maps.Keys(taken)))}
 	}
-	return s.do(ctx, http.MethodPut, collectionPath(table, "/points?wait=true"), map[string]any{"points": points}, nil)
+	return s.do(ctx, http.MethodPut, collectionPath(table, qdrantPointsPath+qdrantWait), map[string]any{qdrantKeyPoints: points}, nil)
 }
 
 // UpsertDocs inserts new points whole and, for points whose id exists,
 // sets only the update columns (and the vector, when it is one of them),
 // all in one batch request. Qdrant can only match on the point id.
 func (s *QdrantStore) UpsertDocs(ctx context.Context, table, key string, docs []map[string]any, uniqueBy, update []string) error {
-	if len(uniqueBy) != 1 || uniqueBy[0] != key {
-		return &ErrNotTranslatable{Reason: fmt.Sprintf("upserting on Qdrant by %v (Qdrant matches only the point id %q)", uniqueBy, key)}
+	if len(uniqueBy) != singleField || uniqueBy[firstIndex] != key {
+		return &ErrNotTranslatable{Reason: fmt.Sprintf(reasonUpsertKey, uniqueBy, key)}
 	}
 	points, ids, err := qdrantPoints(table, key, docs)
-	if err != nil || len(points) == 0 {
+	if err != nil || len(points) == emptyLen {
 		return err
 	}
 	taken, err := s.existingIDs(ctx, table, ids)
@@ -573,17 +698,17 @@ func (s *QdrantStore) UpsertDocs(ctx context.Context, table, key string, docs []
 				set[c] = v
 			}
 		}
-		changes, err := qdrantChanges(set, map[string]any{"points": []any{ids[i]}})
+		changes, err := qdrantChanges(set, map[string]any{qdrantKeyPoints: []any{ids[i]}})
 		if err != nil {
-			return fmt.Errorf("orm: qdrant upsert into %s: %w", table, err)
+			return fmt.Errorf(errFmtQdrantUpsert, table, err)
 		}
 		ops = append(ops, changes...)
-		if vec, ok := pt["vector"].([]float64); ok && slices.ContainsFunc(update, func(c string) bool { _, isVec := vectorOf(docs[i][c]); return isVec }) {
-			ops = append(ops, map[string]any{"update_vectors": map[string]any{"points": []any{map[string]any{"id": ids[i], "vector": vec}}}})
+		if vec, ok := pt[qdrantKeyVector].([]float64); ok && slices.ContainsFunc(update, func(c string) bool { _, isVec := vectorOf(docs[i][c]); return isVec }) {
+			ops = append(ops, map[string]any{qdrantKeyUpdateVectors: map[string]any{qdrantKeyPoints: []any{map[string]any{qdrantKeyID: ids[i], qdrantKeyVector: vec}}}})
 		}
 	}
-	if len(fresh) > 0 {
-		ops = append([]map[string]any{{"upsert": map[string]any{"points": fresh}}}, ops...)
+	if len(fresh) > emptyLen {
+		ops = append([]map[string]any{{qdrantKeyUpsert: map[string]any{qdrantKeyPoints: fresh}}}, ops...)
 	}
 	return s.batch(ctx, table, ops)
 }
@@ -591,19 +716,19 @@ func (s *QdrantStore) UpsertDocs(ctx context.Context, table, key string, docs []
 // qdrantPoints converts documents to points, keyed by their key column,
 // rejecting a missing or repeated key.
 func qdrantPoints(table, key string, docs []map[string]any) ([]map[string]any, []any, error) {
-	points := make([]map[string]any, 0, len(docs))
-	ids := make([]any, 0, len(docs))
+	points := make([]map[string]any, emptyLen, len(docs))
+	ids := make([]any, emptyLen, len(docs))
 	seen := make(map[string]bool, len(docs))
 	for _, doc := range docs {
 		id, ok := doc[key]
 		if !ok || isZero(id) {
-			return nil, nil, fmt.Errorf("orm: qdrant insert into %s: every point needs a key in %q", table, key)
+			return nil, nil, fmt.Errorf(errFmtQdrantPointNoKey, table, key)
 		}
 		if err := qdrantPointID(id); err != nil {
-			return nil, nil, fmt.Errorf("orm: qdrant insert into %s: key %s: %w", table, key, err)
+			return nil, nil, fmt.Errorf(errFmtQdrantPointKey, table, key, err)
 		}
 		if seen[fmt.Sprint(id)] {
-			return nil, nil, &DuplicateKeyError{Table: table, Key: key, Err: fmt.Errorf("point id %v repeats in one write", id)}
+			return nil, nil, &DuplicateKeyError{Table: table, Key: key, Err: fmt.Errorf(fmtPointIDRepeats, id)}
 		}
 		seen[fmt.Sprint(id)] = true
 		payload := make(map[string]any, len(doc))
@@ -614,16 +739,16 @@ func qdrantPoints(table, key string, docs []map[string]any) ([]map[string]any, [
 			// documents must be self-contained to be queryable after a read.
 			jv, err := jsonValue(v)
 			if err != nil {
-				return nil, nil, fmt.Errorf("orm: qdrant insert into %s: field %s: %w", table, k, err)
+				return nil, nil, fmt.Errorf(errFmtQdrantPointField, table, k, err)
 			}
 			payload[k] = jv
 			if f, ok := vectorOf(v); ok {
 				vector = f
 			}
 		}
-		pt := map[string]any{"id": id, "payload": payload, "vector": map[string]any{}}
+		pt := map[string]any{qdrantKeyID: id, qdrantKeyPayload: payload, qdrantKeyVector: map[string]any{}}
 		if vector != nil {
-			pt["vector"] = vector
+			pt[qdrantKeyVector] = vector
 		}
 		points = append(points, pt)
 		ids = append(ids, id)
@@ -631,7 +756,7 @@ func qdrantPoints(table, key string, docs []map[string]any) ([]map[string]any, [
 	return points, ids, nil
 }
 
-var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+var uuidPattern = regexp.MustCompile(uuidPatternRE)
 
 // qdrantPointID refuses a key Qdrant cannot use as a point id: those are
 // UUIDs or unsigned integers, so a ULID or other text key cannot be one.
@@ -642,20 +767,20 @@ func qdrantPointID(id any) error {
 			return nil
 		}
 	case int, int8, int16, int32, int64:
-		if reflect.ValueOf(v).Int() >= 0 {
+		if reflect.ValueOf(v).Int() >= minPointID {
 			return nil
 		}
 	case uint, uint8, uint16, uint32, uint64:
 		return nil
 	}
-	return fmt.Errorf("%v is not a Qdrant point id (a UUID or an unsigned integer); use key_type=uuid", id)
+	return fmt.Errorf(errFmtQdrantPointID, id)
 }
 
 // existingIDs reports which of ids are taken, as fmt.Sprint keys.
 func (s *QdrantStore) existingIDs(ctx context.Context, table string, ids []any) (map[string]bool, error) {
 	var res qdrantResult[[]qdrantPoint]
-	body := map[string]any{"ids": ids, "with_payload": false, "with_vector": false}
-	if err := s.do(ctx, http.MethodPost, collectionPath(table, "/points"), body, &res); err != nil {
+	body := map[string]any{qdrantKeyIDs: ids, qdrantKeyWithPayload: false, qdrantKeyWithVector: false}
+	if err := s.do(ctx, http.MethodPost, collectionPath(table, qdrantPointsPath), body, &res); err != nil {
 		return nil, err
 	}
 	taken := make(map[string]bool, len(res.Result))
@@ -673,7 +798,7 @@ func qdrantChanges(set map[string]any, selector map[string]any) ([]map[string]an
 	for _, k := range sortedKeys(set) {
 		jv, err := jsonValue(set[k])
 		if err != nil {
-			return nil, fmt.Errorf("field %s: %w", k, err)
+			return nil, fmt.Errorf(errFmtField, k, err)
 		}
 		if jv == nil {
 			cleared = append(cleared, k)
@@ -682,24 +807,24 @@ func qdrantChanges(set map[string]any, selector map[string]any) ([]map[string]an
 		}
 	}
 	var ops []map[string]any
-	if len(payload) > 0 {
+	if len(payload) > emptyLen {
 		op := maps.Clone(selector)
-		op["payload"] = payload
-		ops = append(ops, map[string]any{"set_payload": op})
+		op[qdrantKeyPayload] = payload
+		ops = append(ops, map[string]any{qdrantKeySetPayload: op})
 	}
-	if len(cleared) > 0 {
+	if len(cleared) > emptyLen {
 		op := maps.Clone(selector)
-		op["keys"] = cleared
-		ops = append(ops, map[string]any{"delete_payload": op})
+		op[qdrantKeyKeys] = cleared
+		ops = append(ops, map[string]any{qdrantKeyDeletePayload: op})
 	}
 	return ops, nil
 }
 
 func (s *QdrantStore) batch(ctx context.Context, table string, ops []map[string]any) error {
-	if len(ops) == 0 {
+	if len(ops) == emptyLen {
 		return nil
 	}
-	return s.do(ctx, http.MethodPost, collectionPath(table, "/points/batch?wait=true"), map[string]any{"operations": ops}, nil)
+	return s.do(ctx, http.MethodPost, collectionPath(table, qdrantBatchPath+qdrantWait), map[string]any{qdrantKeyOperations: ops}, nil)
 }
 
 // UpdateDocs sets payload fields on the matching points; a vector value
@@ -708,22 +833,22 @@ func (s *QdrantStore) batch(ctx context.Context, table string, ops []map[string]
 func (s *QdrantStore) UpdateDocs(ctx context.Context, p Plan, u DocUpdate) (int64, error) {
 	table := p.Table
 	if p.Vector != nil {
-		return 0, &ErrNotTranslatable{Reason: "updating by vector search"}
+		return noCount, &ErrNotTranslatable{Reason: reasonUpdateByVector}
 	}
-	if len(u.Inc) > 0 {
-		return 0, &ErrNotTranslatable{Reason: "increments on Qdrant, which has no atomic payload arithmetic"}
+	if len(u.Inc) > emptyLen {
+		return noCount, &ErrNotTranslatable{Reason: reasonQdrantIncrements}
 	}
 	filter, err := qdrantFilter(p.Where)
 	if err != nil {
-		return 0, err
+		return noCount, err
 	}
 	n, err := s.CountDocs(ctx, p)
 	if err != nil {
-		return 0, err
+		return noCount, err
 	}
-	ops, err := qdrantChanges(u.Set, map[string]any{"filter": filter})
+	ops, err := qdrantChanges(u.Set, map[string]any{qdrantKeyFilter: filter})
 	if err != nil {
-		return 0, fmt.Errorf("orm: qdrant update on %s: %w", table, err)
+		return noCount, fmt.Errorf(errFmtQdrantUpdate, table, err)
 	}
 	for _, k := range sortedKeys(u.Set) {
 		vec, ok := vectorOf(u.Set[k])
@@ -732,37 +857,37 @@ func (s *QdrantStore) UpdateDocs(ctx context.Context, p Plan, u DocUpdate) (int6
 		}
 		docs, err := s.FindDocs(ctx, Plan{Table: table, Key: p.Key, Columns: []string{p.Key}, Where: p.Where})
 		if err != nil {
-			return 0, err
+			return noCount, err
 		}
 		points := make([]any, len(docs))
 		for i, d := range docs {
-			points[i] = map[string]any{"id": d[p.Key], "vector": vec}
+			points[i] = map[string]any{qdrantKeyID: d[p.Key], qdrantKeyVector: vec}
 		}
-		if len(points) > 0 {
-			ops = append([]map[string]any{{"update_vectors": map[string]any{"points": points}}}, ops...)
+		if len(points) > emptyLen {
+			ops = append([]map[string]any{{qdrantKeyUpdateVectors: map[string]any{qdrantKeyPoints: points}}}, ops...)
 		}
 	}
 	if err := s.batch(ctx, table, ops); err != nil {
-		return 0, err
+		return noCount, err
 	}
 	return n, nil
 }
 
 func (s *QdrantStore) DeleteDocs(ctx context.Context, p Plan) (int64, error) {
 	if p.Vector != nil {
-		return 0, &ErrNotTranslatable{Reason: "deleting by vector search"}
+		return noCount, &ErrNotTranslatable{Reason: reasonDeleteByVector}
 	}
 	filter, err := qdrantFilter(p.Where)
 	if err != nil {
-		return 0, err
+		return noCount, err
 	}
 	n, err := s.CountDocs(ctx, p)
 	if err != nil {
-		return 0, err
+		return noCount, err
 	}
-	body := map[string]any{"filter": filter}
-	if err := s.do(ctx, http.MethodPost, collectionPath(p.Table, "/points/delete?wait=true"), body, nil); err != nil {
-		return 0, err
+	body := map[string]any{qdrantKeyFilter: filter}
+	if err := s.do(ctx, http.MethodPost, collectionPath(p.Table, qdrantDeletePath+qdrantWait), body, nil); err != nil {
+		return noCount, err
 	}
 	return n, nil
 }
@@ -770,20 +895,20 @@ func (s *QdrantStore) DeleteDocs(ctx context.Context, p Plan) (int64, error) {
 // AggregateDocs is refused: Qdrant has no server-side aggregation, and
 // summing by scrolling every point would hide an unbounded scan.
 func (s *QdrantStore) AggregateDocs(context.Context, Plan, Aggregate, string) (any, error) {
-	return nil, &ErrNotTranslatable{Reason: "aggregates on Qdrant (it has no server-side aggregation)"}
+	return nil, &ErrNotTranslatable{Reason: reasonQdrantAggregates}
 }
 
 func (s *QdrantStore) CountDocs(ctx context.Context, p Plan) (int64, error) {
 	filter, err := qdrantFilter(p.Where)
 	if err != nil {
-		return 0, err
+		return noCount, err
 	}
-	body := map[string]any{"exact": true, "filter": filter}
+	body := map[string]any{qdrantKeyExact: true, qdrantKeyFilter: filter}
 	var res qdrantResult[struct {
 		Count int64 `json:"count"`
 	}]
-	if err := s.do(ctx, http.MethodPost, collectionPath(p.Table, "/points/count"), body, &res); err != nil {
-		return 0, err
+	if err := s.do(ctx, http.MethodPost, collectionPath(p.Table, qdrantCountPath), body, &res); err != nil {
+		return noCount, err
 	}
 	return res.Result.Count, nil
 }
@@ -801,7 +926,7 @@ func jsonValue(v any) (any, error) {
 	case nil, string, bool, int, int32, int64, uint, uint32, uint64, float64, []any, map[string]any:
 		return v, nil
 	case []byte:
-		return nil, &ErrNotTranslatable{Reason: "binary values on Qdrant (payloads are JSON; store them as text)"}
+		return nil, &ErrNotTranslatable{Reason: reasonQdrantBinary}
 	case time.Time:
 		return x.UTC().Format(qdrantTime), nil
 	case *time.Time:
@@ -812,7 +937,7 @@ func jsonValue(v any) (any, error) {
 	case driver.Valuer:
 		raw, err := x.Value()
 		if err != nil {
-			return nil, fmt.Errorf("converting %T: %w", v, err)
+			return nil, fmt.Errorf(errFmtConverting, v, err)
 		}
 		return jsonValue(raw)
 	}
@@ -830,19 +955,19 @@ func qdrantFilter(n Node) (map[string]any, error) {
 
 // qdrantNever matches no point.
 func qdrantNever() map[string]any {
-	return map[string]any{"must": []any{map[string]any{"has_id": []any{}}}}
+	return map[string]any{qdrantKeyMust: []any{map[string]any{qdrantKeyHasID: []any{}}}}
 }
 
 // qdrantExcluding is a filter matching neither cond nor points whose
 // column is null or missing, which SQL's negations never match.
 func qdrantExcluding(column string, cond map[string]any) map[string]any {
-	return map[string]any{"must_not": []any{cond, map[string]any{"is_empty": map[string]any{"key": column}}}}
+	return map[string]any{qdrantKeyMustNot: []any{cond, map[string]any{qdrantKeyIsEmpty: map[string]any{qdrantKeyKey: column}}}}
 }
 
 // qdrantCompile compiles a negation-lowered condition into a filter;
 // compound conditions nest, since a filter is itself a Qdrant condition.
 func qdrantCompile(n Node) (map[string]any, error) {
-	must := func(cond map[string]any) map[string]any { return map[string]any{"must": []any{cond}} }
+	must := func(cond map[string]any) map[string]any { return map[string]any{qdrantKeyMust: []any{cond}} }
 	switch c := n.(type) {
 	case Field:
 		v, err := jsonValue(c.Value)
@@ -853,16 +978,16 @@ func qdrantCompile(n Node) (map[string]any, error) {
 			return qdrantNever(), nil
 		}
 		switch c.Op {
-		case "=":
+		case string(Eq):
 			return must(matchCond(c.Column, v)), nil
-		case "<>", "!=":
+		case string(Neq), string(neqAlias):
 			return qdrantExcluding(c.Column, matchCond(c.Column, v)), nil
-		case ">", ">=", "<", "<=":
-			return must(map[string]any{"key": c.Column, "range": map[string]any{rangeOp(c.Op): v}}), nil
+		case string(Gt), string(Gte), string(Lt), string(Lte):
+			return must(map[string]any{qdrantKeyKey: c.Column, qdrantKeyRange: map[string]any{rangeOp(c.Op): v}}), nil
 		}
-		return nil, &ErrNotTranslatable{Reason: "operator " + c.Op + " on Qdrant"}
+		return nil, &ErrNotTranslatable{Reason: reasonOperator + c.Op + onQdrant}
 	case List:
-		if len(c.Values) == 0 {
+		if len(c.Values) == emptyLen {
 			if c.Not {
 				return map[string]any{}, nil
 			}
@@ -875,7 +1000,7 @@ func qdrantCompile(n Node) (map[string]any, error) {
 				return nil, err
 			}
 		}
-		cond := map[string]any{"key": c.Column, "match": map[string]any{"any": vals}}
+		cond := map[string]any{qdrantKeyKey: c.Column, qdrantKeyMatch: map[string]any{qdrantKeyAny: vals}}
 		if c.Not {
 			return qdrantExcluding(c.Column, cond), nil
 		}
@@ -889,25 +1014,25 @@ func qdrantCompile(n Node) (map[string]any, error) {
 		if err != nil {
 			return nil, err
 		}
-		cond := map[string]any{"key": c.Column, "range": map[string]any{"gte": lo, "lte": hi}}
+		cond := map[string]any{qdrantKeyKey: c.Column, qdrantKeyRange: map[string]any{qdrantRangeGte: lo, qdrantRangeLte: hi}}
 		if c.Not {
 			return qdrantExcluding(c.Column, cond), nil
 		}
 		return must(cond), nil
 	case NullTest:
-		empty := map[string]any{"is_empty": map[string]any{"key": c.Column}}
+		empty := map[string]any{qdrantKeyIsEmpty: map[string]any{qdrantKeyKey: c.Column}}
 		if c.Not {
-			return map[string]any{"must_not": []any{empty}}, nil
+			return map[string]any{qdrantKeyMustNot: []any{empty}}, nil
 		}
 		return must(empty), nil
 	case Composite:
-		parts := make([]any, 0, len(c.Parts))
+		parts := make([]any, emptyLen, len(c.Parts))
 		for _, p := range c.Parts {
 			sub, err := qdrantCompile(p)
 			if err != nil {
 				return nil, err
 			}
-			if len(sub) == 0 {
+			if len(sub) == emptyLen {
 				if c.Or {
 					return map[string]any{}, nil
 				}
@@ -916,26 +1041,26 @@ func qdrantCompile(n Node) (map[string]any, error) {
 			parts = append(parts, sub)
 		}
 		switch {
-		case len(parts) == 0 && c.Or:
+		case len(parts) == emptyLen && c.Or:
 			return qdrantNever(), nil
-		case len(parts) == 0:
+		case len(parts) == emptyLen:
 			return map[string]any{}, nil
 		case c.Or:
-			return map[string]any{"should": parts}, nil
+			return map[string]any{qdrantKeyShould: parts}, nil
 		}
-		return map[string]any{"must": parts}, nil
+		return map[string]any{qdrantKeyMust: parts}, nil
 	case Negate:
-		return nil, &ErrNotTranslatable{Reason: "negating this condition on Qdrant"}
+		return nil, &ErrNotTranslatable{Reason: reasonNegating + onQdrant}
 	case notTranslatable:
-		return nil, &ErrNotTranslatable{Reason: "conditions on " + c.reason + " on Qdrant"}
+		return nil, &ErrNotTranslatable{Reason: reasonConditionsOn + c.reason + onQdrant}
 	}
-	return nil, &ErrNotTranslatable{Reason: "this condition on Qdrant"}
+	return nil, &ErrNotTranslatable{Reason: reasonThisCondition + onQdrant}
 }
 
 func matchCond(column string, v any) map[string]any {
-	return map[string]any{"key": column, "match": map[string]any{"value": v}}
+	return map[string]any{qdrantKeyKey: column, qdrantKeyMatch: map[string]any{qdrantKeyValue: v}}
 }
 
 func rangeOp(op string) string {
-	return map[string]string{">": "gt", ">=": "gte", "<": "lt", "<=": "lte"}[op]
+	return map[string]string{string(Gt): qdrantRangeGt, string(Gte): qdrantRangeGte, string(Lt): qdrantRangeLt, string(Lte): qdrantRangeLte}[op]
 }

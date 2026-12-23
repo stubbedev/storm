@@ -4,6 +4,67 @@ import (
 	"math"
 	"strconv"
 	"time"
+
+	"github.com/stubbedev/storm/internal/engine"
+	"github.com/stubbedev/storm/internal/sqltext"
+)
+
+const (
+	duckdbUBigint         = "::UBIGINT"
+	duckdbStrftime        = "strftime("
+	duckdbDateFormat      = ", '%Y-%m-%d')"
+	duckdbTimeFormat      = ", '%H:%M:%S')"
+	duckdbDatePartOpen    = "CAST(date_part('"
+	duckdbJSONText        = " ->> "
+	duckdbJSONValue       = " -> "
+	duckdbBigint          = "BIGINT"
+	duckdbJSONContains    = "json_contains("
+	duckdbCastOpen        = ", CAST("
+	duckdbAsJSON          = " AS JSON))"
+	duckdbArrayDistance   = "array_distance("
+	duckdbCosineDistance  = "1 - array_cosine_similarity(CAST("
+	duckdbNegInnerProduct = "-array_inner_product(CAST("
+	duckdbCastArray       = "array_distance(CAST("
+	duckdbFloatArrayOpen  = " AS FLOAT["
+	duckdbFloatArrayList  = "]), CAST(["
+	duckdbFloatArrayEnd   = "] AS FLOAT["
+	duckdbFloatArrayClose = "]))"
+)
+
+const (
+	clickhouseBackslashQuotes = "'\"`"
+	clickhouseRandom          = "rand()"
+	clickhouseToDate          = "CAST(toDate("
+	clickhouseAsString        = ") AS String)"
+	clickhouseFormatDateTime  = "formatDateTime("
+	clickhouseTimeFormat      = ", '%H:%i:%S')"
+	clickhouseToYear          = "toYear("
+	clickhouseToMonth         = "toMonth("
+	clickhouseToDayOfMonth    = "toDayOfMonth("
+	clickhouseJSONValue       = "JSON_VALUE("
+	clickhouseToInt64         = "toInt64OrNull("
+	clickhouseToFloat64       = "toFloat64OrNull("
+	clickhouseIsTrue          = " = 'true', true, "
+	clickhouseIsFalse         = " = 'false', false, NULL)"
+	clickhouseIfNull          = "ifNull("
+	clickhouseEmptyDocument   = ", '')"
+	clickhouseHasAny          = "hasAny(JSONExtractArrayRaw("
+	clickhouseArrayOpen       = "), ["
+	clickhouseJSONLength      = "JSONLength("
+	clickhouseJSONHas         = "JSONHas("
+	clickhouseIfIsNull        = "if(isNull("
+	clickhouseThenNull        = "), NULL, "
+	clickhousePosition        = "positionCaseInsensitiveUTF8("
+	clickhouseFound           = ") > 0"
+	clickhouseTime            = "2006-01-02 15:04:05.000000000"
+	clickhouseToDateTime64    = "toDateTime64('"
+	clickhouseDateTime64Close = "', 9, 'UTC')"
+	clickhouseInsertSettings  = "SETTINGS date_time_input_format = 'best_effort'"
+	clickhouseUpdate          = " UPDATE"
+	clickhouseMutationsSync   = " SETTINGS mutations_sync = 2"
+	clickhouseL2Distance      = "L2Distance("
+	clickhouseCosineDistance  = "cosineDistance("
+	clickhouseNegDotProduct   = "-dotProduct("
 )
 
 // ---------------------------------------------------------------------------
@@ -29,77 +90,75 @@ func (duckdbDialect) renderArg(b *SQL, v any) bool {
 	if !ok || u <= math.MaxInt64 {
 		return false
 	}
-	b.Write(strconv.FormatUint(u, 10), "::UBIGINT")
+	b.Write(strconv.FormatUint(u, decimalBase), duckdbUBigint)
 	return true
 }
 
 var DuckDB Dialect = duckdbDialect{}
 
-func (duckdbDialect) Name() string { return "duckdb" }
+func (duckdbDialect) Name() string { return engine.DuckDB }
 
 func (duckdbDialect) lexicon() lexicon { return postgresLexicon }
 
-func (duckdbDialect) Limit(b *SQL, l, o int) { limit(b, l, o, "") }
+func (duckdbDialect) Limit(b *SQL, l, o int) { limit(b, l, o, noClause) }
 
-func (duckdbDialect) Bool(v bool) string {
-	return map[bool]string{true: "true", false: "false"}[v]
-}
+func (duckdbDialect) Bool(v bool) string { return strconv.FormatBool(v) }
 
 func (duckdbDialect) DatePart(b *SQL, part string, e AnyExpr) {
 	switch part {
-	case "date", "time":
-		b.Write("strftime(")
+	case datePartDate, datePartTime:
+		b.Write(duckdbStrftime)
 		e.build(b)
-		b.Write(map[string]string{"date": ", '%Y-%m-%d')", "time": ", '%H:%M:%S')"}[part])
+		b.Write(map[string]string{datePartDate: duckdbDateFormat, datePartTime: duckdbTimeFormat}[part])
 	default:
-		b.Write("CAST(date_part('", part, "', ")
+		b.Write(duckdbDatePartOpen, part, quotedArgEnd)
 		e.build(b)
-		b.Write(") AS INTEGER)")
+		b.Write(castToInteger)
 	}
 }
 
 func (duckdbDialect) JSONExtract(b *SQL, e AnyExpr, path []string, kind JSONKind) {
 	castText(b, func(b *SQL) {
-		b.Write("(")
+		b.Write(sqltext.OpenParen)
 		e.build(b)
-		b.Write(" ->> ")
+		b.Write(duckdbJSONText)
 		b.Arg(jsonPath(path))
-		b.Write(")")
-	}, kind, "BIGINT", "DOUBLE")
+		b.Write(sqltext.CloseParen)
+	}, kind, duckdbBigint, sqlDouble)
 }
 
 func (duckdbDialect) JSONContains(b *SQL, e AnyExpr, v any) {
-	b.Write("json_contains(")
+	b.Write(duckdbJSONContains)
 	e.build(b)
-	b.Write(", CAST(")
+	b.Write(duckdbCastOpen)
 	jsonArg(b, v)
-	b.Write(" AS JSON))")
+	b.Write(duckdbAsJSON)
 }
 
 func (duckdbDialect) JSONOverlaps(b *SQL, e AnyExpr, v any) {
-	b.Write("(")
+	b.Write(sqltext.OpenParen)
 	for i, x := range sliceOf(v) {
-		if i > 0 {
-			b.Write(" OR ")
+		if i > firstIndex {
+			b.Write(keywordOr)
 		}
 		duckdbDialect{}.JSONContains(b, e, x)
 	}
-	b.Write(")")
+	b.Write(sqltext.CloseParen)
 }
 
 func (duckdbDialect) JSONLength(b *SQL, e AnyExpr) {
-	b.Write("json_array_length(")
+	b.Write(jsonArrayLength + sqltext.OpenParen)
 	e.build(b)
-	b.Write(")")
+	b.Write(sqltext.CloseParen)
 }
 
 func (duckdbDialect) JSONHasKey(b *SQL, e AnyExpr, path []string) {
 	nullForNull(b, e, func(b *SQL) {
-		b.Write("(")
+		b.Write(sqltext.OpenParen)
 		e.build(b)
-		b.Write(" -> ")
+		b.Write(duckdbJSONValue)
 		b.Arg(jsonPath(path))
-		b.Write(") IS NOT NULL")
+		b.Write(sqltext.CloseParen + isNotNull)
 	})
 }
 
@@ -112,17 +171,17 @@ func (duckdbDialect) Like(b *SQL, e AnyExpr, pattern string, caseless, not bool)
 }
 
 func (d duckdbDialect) Truncate(table string) []string {
-	return []string{"DELETE FROM " + quoteIdent(d, table)}
+	return []string{deleteFrom + quoteIdent(d, table)}
 }
 
 func (duckdbDialect) VectorDistance(b *SQL, e AnyExpr, arg any, m VectorMetric) {
 	fs, ok := vectorOf(arg)
 	if !ok {
-		b.Write("array_distance(")
+		b.Write(duckdbArrayDistance)
 		e.build(b)
-		b.Write(", ")
+		b.Write(sqltext.ListSeparator)
 		b.Arg(arg)
-		b.Write(")")
+		b.Write(sqltext.CloseParen)
 		return
 	}
 	// array_distance needs both sides as the same fixed-size FLOAT[N]; a
@@ -131,21 +190,21 @@ func (duckdbDialect) VectorDistance(b *SQL, e AnyExpr, arg any, m VectorMetric) 
 	n := strconv.Itoa(len(fs))
 	switch m {
 	case Cosine:
-		b.Write("1 - array_cosine_similarity(CAST(")
+		b.Write(duckdbCosineDistance)
 	case InnerProduct:
-		b.Write("-array_inner_product(CAST(")
+		b.Write(duckdbNegInnerProduct)
 	default:
-		b.Write("array_distance(CAST(")
+		b.Write(duckdbCastArray)
 	}
 	e.build(b)
-	b.Write(" AS FLOAT[" + n + "]), CAST([")
+	b.Write(duckdbFloatArrayOpen + n + duckdbFloatArrayList)
 	for i, f := range fs {
-		if i > 0 {
-			b.Write(", ")
+		if i > firstIndex {
+			b.Write(sqltext.ListSeparator)
 		}
-		b.Write(strconv.FormatFloat(f, 'g', -1, 64))
+		b.Write(strconv.FormatFloat(f, floatFormat, floatPrecision, floatBits))
 	}
-	b.Write("] AS FLOAT[" + n + "]))")
+	b.Write(duckdbFloatArrayEnd + n + duckdbFloatArrayClose)
 }
 
 // ---------------------------------------------------------------------------
@@ -159,10 +218,10 @@ type clickhouseDialect struct{ sqliteDialect }
 
 var ClickHouse Dialect = clickhouseDialect{}
 
-func (clickhouseDialect) Name() string { return "clickhouse" }
+func (clickhouseDialect) Name() string { return engine.ClickHouse }
 
 var clickhouseLexicon = lexicon{
-	backslashQuotes: "'\"`",
+	backslashQuotes: clickhouseBackslashQuotes,
 	dollarQuotes:    true,
 	nestedComments:  true,
 	hashComments:    hashBeforeSpaceOrBang,
@@ -170,15 +229,15 @@ var clickhouseLexicon = lexicon{
 
 func (clickhouseDialect) lexicon() lexicon { return clickhouseLexicon }
 
-func (clickhouseDialect) IdentQuote() byte { return '`' }
+func (clickhouseDialect) IdentQuote() byte { return sqltext.Backtick }
 
 func (clickhouseDialect) Returning() bool { return false }
 
 func (clickhouseDialect) AutoKeys() bool { return false }
 
-func (clickhouseDialect) Lock(LockMode, LockWait) string { return "" }
+func (clickhouseDialect) Lock(LockMode, LockWait) string { return noClause }
 
-func (clickhouseDialect) Random() string { return "rand()" }
+func (clickhouseDialect) Random() string { return clickhouseRandom }
 
 func (clickhouseDialect) OrderNulls(b *SQL, e AnyExpr, desc bool, nulls Nulls) {
 	orderNulls(b, e, desc, nulls)
@@ -188,46 +247,46 @@ func (clickhouseDialect) OrderNulls(b *SQL, e AnyExpr, desc bool, nulls Nulls) {
 // backslash the fixed escape.
 func (clickhouseDialect) Like(b *SQL, e AnyExpr, pattern string, caseless, not bool) {
 	e.build(b)
-	b.Write(map[bool]string{true: " NOT", false: ""}[not])
-	b.Write(map[bool]string{true: " ILIKE ", false: " LIKE "}[caseless])
+	b.Write(map[bool]string{true: keywordNot, false: noClause}[not])
+	b.Write(map[bool]string{true: keywordILike, false: keywordLike}[caseless])
 	b.Arg(pattern)
 }
 
 func (clickhouseDialect) Limit(b *SQL, l, o int) {
-	if l > 0 {
-		b.Write(" LIMIT ")
+	if l > noLimit {
+		b.Write(keywordLimit)
 		b.Write(intText(l))
-	} else if o > 0 {
-		b.Write(" LIMIT 18446744073709551615")
+	} else if o > noOffset {
+		b.Write(keywordLimit + maxUint64Limit)
 	}
-	if o > 0 {
-		b.Write(" OFFSET ")
+	if o > noOffset {
+		b.Write(keywordOffset)
 		b.Write(intText(o))
 	}
 }
 
 func (clickhouseDialect) DatePart(b *SQL, part string, e AnyExpr) {
 	switch part {
-	case "date":
-		b.Write("CAST(toDate(")
+	case datePartDate:
+		b.Write(clickhouseToDate)
 		e.build(b)
-		b.Write(") AS String)")
-	case "time":
-		b.Write("formatDateTime(")
+		b.Write(clickhouseAsString)
+	case datePartTime:
+		b.Write(clickhouseFormatDateTime)
 		e.build(b)
-		b.Write(", '%H:%i:%S')")
-	case "year":
-		b.Write("toYear(")
+		b.Write(clickhouseTimeFormat)
+	case datePartYear:
+		b.Write(clickhouseToYear)
 		e.build(b)
-		b.Write(")")
-	case "month":
-		b.Write("toMonth(")
+		b.Write(sqltext.CloseParen)
+	case datePartMonth:
+		b.Write(clickhouseToMonth)
 		e.build(b)
-		b.Write(")")
-	case "day":
-		b.Write("toDayOfMonth(")
+		b.Write(sqltext.CloseParen)
+	case datePartDay:
+		b.Write(clickhouseToDayOfMonth)
 		e.build(b)
-		b.Write(")")
+		b.Write(sqltext.CloseParen)
 	}
 }
 
@@ -235,27 +294,27 @@ func (clickhouseDialect) DatePart(b *SQL, part string, e AnyExpr) {
 // *OrNull conversions turn it into the kind, NULL where it does not parse.
 func (clickhouseDialect) JSONExtract(b *SQL, e AnyExpr, path []string, kind JSONKind) {
 	text := func(b *SQL) {
-		b.Write("JSON_VALUE(")
+		b.Write(clickhouseJSONValue)
 		clickhouseDocument(b, e)
-		b.Write(", ")
+		b.Write(sqltext.ListSeparator)
 		b.Arg(jsonPath(path))
-		b.Write(")")
+		b.Write(sqltext.CloseParen)
 	}
 	switch kind {
 	case JSONInt:
-		b.Write("toInt64OrNull(")
+		b.Write(clickhouseToInt64)
 		text(b)
-		b.Write(")")
+		b.Write(sqltext.CloseParen)
 	case JSONFloat:
-		b.Write("toFloat64OrNull(")
+		b.Write(clickhouseToFloat64)
 		text(b)
-		b.Write(")")
+		b.Write(sqltext.CloseParen)
 	case JSONBool:
-		b.Write("multiIf(")
+		b.Write(clickhouseMultiIf)
 		text(b)
-		b.Write(" = 'true', true, ")
+		b.Write(clickhouseIsTrue)
 		text(b)
-		b.Write(" = 'false', false, NULL)")
+		b.Write(clickhouseIsFalse)
 	default:
 		text(b)
 	}
@@ -265,9 +324,9 @@ func (clickhouseDialect) JSONExtract(b *SQL, e AnyExpr, path []string, kind JSON
 // functions refuse Nullable arguments, so NULL reads as an empty document
 // here and callers propagate the NULL themselves.
 func clickhouseDocument(b *SQL, e AnyExpr) {
-	b.Write("ifNull(")
+	b.Write(clickhouseIfNull)
 	e.build(b)
-	b.Write(", '')")
+	b.Write(clickhouseEmptyDocument)
 }
 
 // JSONContains and JSONOverlaps compare array elements in their raw JSON
@@ -278,66 +337,66 @@ func (clickhouseDialect) JSONContains(b *SQL, e AnyExpr, v any) {
 
 func (clickhouseDialect) JSONOverlaps(b *SQL, e AnyExpr, v any) {
 	clickhouseNullForNull(b, e, func(b *SQL) {
-		b.Write("hasAny(JSONExtractArrayRaw(")
+		b.Write(clickhouseHasAny)
 		clickhouseDocument(b, e)
-		b.Write("), [")
+		b.Write(clickhouseArrayOpen)
 		for i, x := range sliceOf(v) {
-			if i > 0 {
-				b.Write(", ")
+			if i > firstIndex {
+				b.Write(sqltext.ListSeparator)
 			}
 			jsonArg(b, x)
 		}
-		b.Write("])")
+		b.Write(arrayCallClose)
 	})
 }
 
 func (clickhouseDialect) JSONLength(b *SQL, e AnyExpr) {
 	clickhouseNullForNull(b, e, func(b *SQL) {
-		b.Write("JSONLength(")
+		b.Write(clickhouseJSONLength)
 		clickhouseDocument(b, e)
-		b.Write(")")
+		b.Write(sqltext.CloseParen)
 	})
 }
 
 func (clickhouseDialect) JSONHasKey(b *SQL, e AnyExpr, path []string) {
 	clickhouseNullForNull(b, e, func(b *SQL) {
-		b.Write("JSONHas(")
+		b.Write(clickhouseJSONHas)
 		clickhouseDocument(b, e)
 		for _, p := range path {
-			b.Write(", ")
+			b.Write(sqltext.ListSeparator)
 			b.Arg(p)
 		}
-		b.Write(")")
+		b.Write(sqltext.CloseParen)
 	})
 }
 
 // clickhouseNullForNull is nullForNull in ClickHouse's if(), whose result
 // type is Nullable where CASE could not mix NULL with the test's type.
 func clickhouseNullForNull(b *SQL, e AnyExpr, f frag) {
-	b.Write("if(isNull(")
+	b.Write(clickhouseIfIsNull)
 	e.build(b)
-	b.Write("), NULL, ")
+	b.Write(clickhouseThenNull)
 	f(b)
-	b.Write(")")
+	b.Write(sqltext.CloseParen)
 }
 
 func (clickhouseDialect) FullText(b *SQL, exprs []AnyExpr, term string) {
-	b.Write("(")
+	b.Write(sqltext.OpenParen)
 	for i, e := range exprs {
-		if i > 0 {
-			b.Write(" OR ")
+		if i > firstIndex {
+			b.Write(keywordOr)
 		}
-		b.Write("positionCaseInsensitiveUTF8(")
+		b.Write(clickhousePosition)
 		e.build(b)
-		b.Write(", ")
+		b.Write(sqltext.ListSeparator)
 		b.Arg(term)
-		b.Write(") > 0")
+		b.Write(clickhouseFound)
 	}
-	b.Write(")")
+	b.Write(sqltext.CloseParen)
 }
 
 func (d clickhouseDialect) Truncate(table string) []string {
-	return []string{"TRUNCATE TABLE " + quoteIdent(d, table)}
+	return []string{truncateTable + quoteIdent(d, table)}
 }
 
 // renderArg writes times with their full fraction: the driver binds a
@@ -354,11 +413,11 @@ func (clickhouseDialect) renderArg(b *SQL, v any) bool {
 	if !ok {
 		return false
 	}
-	text := t.UTC().Format("2006-01-02 15:04:05.000000000")
+	text := t.UTC().Format(clickhouseTime)
 	if b.values {
-		b.Write("'", text, "'")
+		b.Write(string(sqltext.SingleQuote), text, string(sqltext.SingleQuote))
 	} else {
-		b.Write("toDateTime64('", text, "', 9, 'UTC')")
+		b.Write(clickhouseToDateTime64, text, clickhouseDateTime64Close)
 	}
 	return true
 }
@@ -366,19 +425,19 @@ func (clickhouseDialect) renderArg(b *SQL, v any) bool {
 // insertSettings lets the VALUES time strings carry fractional seconds
 // into DateTime columns too (which drop them).
 func (clickhouseDialect) insertSettings() string {
-	return "SETTINGS date_time_input_format = 'best_effort'"
+	return clickhouseInsertSettings
 }
 
 func (clickhouseDialect) UpdatePrefix(b *SQL, table string) {
 	b.plain = true // mutations reject qualified columns in WHERE
-	b.Write("ALTER TABLE ")
+	b.Write(sqltext.AlterTable)
 	b.Ident(table)
-	b.Write(" UPDATE")
+	b.Write(clickhouseUpdate)
 }
 
 func (clickhouseDialect) DeletePrefix(b *SQL, table string) {
 	b.plain = true
-	b.Write("DELETE FROM ")
+	b.Write(deleteFrom)
 	b.Ident(table)
 }
 
@@ -397,22 +456,22 @@ func (clickhouseDialect) mutationNeedsWhere() {}
 func (clickhouseDialect) explicitUnionDistinct() {}
 
 func (clickhouseDialect) mutationSuffix(b *SQL) {
-	b.Write(" SETTINGS mutations_sync = 2")
+	b.Write(clickhouseMutationsSync)
 }
 
 // VectorDistance binds the query vector as an array, which the driver
 // sends as an Array(Float64) literal; inner product is negated so smaller
 // still means nearer, as pgvector's <#> does.
 func (clickhouseDialect) VectorDistance(b *SQL, e AnyExpr, arg any, m VectorMetric) {
-	b.Write(map[VectorMetric]string{L2: "L2Distance(", Cosine: "cosineDistance(", InnerProduct: "-dotProduct("}[m])
+	b.Write(map[VectorMetric]string{L2: clickhouseL2Distance, Cosine: clickhouseCosineDistance, InnerProduct: clickhouseNegDotProduct}[m])
 	e.build(b)
-	b.Write(", ")
+	b.Write(sqltext.ListSeparator)
 	if fs, ok := vectorOf(arg); ok {
 		b.Arg(fs)
 	} else {
 		b.Arg(arg)
 	}
-	b.Write(")")
+	b.Write(sqltext.CloseParen)
 }
 
 func intText(n int) string { return strconv.Itoa(n) }

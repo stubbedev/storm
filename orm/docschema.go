@@ -63,9 +63,20 @@ const (
 	KindVector
 )
 
+const (
+	kindNameAny    = "any"
+	kindNameString = "string"
+	kindNameInt    = "int"
+	kindNameFloat  = "float"
+	kindNameBool   = "bool"
+	kindNameTime   = "time"
+	kindNameJSON   = "json"
+	kindNameVector = "vector"
+)
+
 var fieldKindNames = [...]string{
-	KindAny: "any", KindString: "string", KindInt: "int", KindFloat: "float",
-	KindBool: "bool", KindTime: "time", KindJSON: "json", KindVector: "vector",
+	KindAny: kindNameAny, KindString: kindNameString, KindInt: kindNameInt, KindFloat: kindNameFloat,
+	KindBool: kindNameBool, KindTime: kindNameTime, KindJSON: kindNameJSON, KindVector: kindNameVector,
 }
 
 func (k FieldKind) String() string { return fieldKindNames[k] }

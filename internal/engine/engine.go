@@ -7,6 +7,6 @@ const (
 	MariaDB    = "mariadb"
 	DuckDB     = "duckdb"
 	ClickHouse = "clickhouse"
-	Mongo      = "mongo"
+	Mongo      = "mongodb"
 	Qdrant     = "qdrant"
 )

@@ -3,6 +3,39 @@ package orm
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/stubbedev/storm/internal/sqltext"
+)
+
+const (
+	firstByte = 0
+	byteLen   = 1
+	noEnd     = 0
+	topLevel  = 0
+	notFound  = -1
+)
+
+const (
+	escapeStringUpper = 'E'
+	escapeStringLower = 'e'
+	maxWhitespace     = ' '
+	firstLower        = 'a'
+	lastLower         = 'z'
+	firstUpper        = 'A'
+	lastUpper         = 'Z'
+	firstDigit        = '0'
+	lastDigit         = '9'
+	endOfInput        = ""
+	shebangMark       = "!"
+)
+
+const (
+	bracketedIdentifier = "bracketed identifier"
+	dollarQuotedString  = "dollar-quoted string"
+	blockComment        = "comment"
+	errFmtQuote         = "%c quote"
+	errFmtUnterminated  = "unterminated %s at byte %d"
 )
 
 type lexicon struct {
@@ -34,31 +67,31 @@ func lexiconOf(d Dialect) lexicon {
 }
 
 func (l lexicon) backslashEscapes(quote byte) bool {
-	return strings.IndexByte(l.backslashQuotes, quote) >= 0
+	return strings.IndexByte(l.backslashQuotes, quote) != notFound
 }
 
 func (l lexicon) textEnd(s string, i int) (int, error) {
 	rest := s[i:]
-	switch c := rest[0]; {
-	case c == '\'' || c == '"' || c == '`':
+	switch c := rest[firstByte]; {
+	case c == sqltext.SingleQuote || c == sqltext.DoubleQuote || c == sqltext.Backtick:
 		return quotedEnd(s, i, l.backslashEscapes(c))
-	case l.bracketIdents && c == '[':
-		return closedBy(s, i, "]", "bracketed identifier")
-	case l.eStrings && (c == 'E' || c == 'e') && strings.HasPrefix(rest[1:], "'") && !identAt(s, i-1):
-		return quotedEnd(s, i+1, true)
-	case strings.HasPrefix(rest, "--") && l.dashComment(rest[2:]),
-		c == '#' && l.hashComment(rest[1:]):
+	case l.bracketIdents && c == sqltext.OpenBracket:
+		return closedBy(s, i, string(sqltext.CloseBracket), bracketedIdentifier)
+	case l.eStrings && (c == escapeStringUpper || c == escapeStringLower) && strings.HasPrefix(rest[byteLen:], string(sqltext.SingleQuote)) && !identAt(s, i-byteLen):
+		return quotedEnd(s, i+byteLen, true)
+	case strings.HasPrefix(rest, sqltext.LineComment) && l.dashComment(rest[len(sqltext.LineComment):]),
+		c == sqltext.Hash && l.hashComment(rest[byteLen:]):
 		return lineEnd(s, i), nil
-	case strings.HasPrefix(rest, "/*") && !l.executable(rest):
+	case strings.HasPrefix(rest, sqltext.BlockCommentOpen) && !l.executable(rest):
 		return l.commentEnd(s, i)
-	case l.dollarQuotes && c == '$' && !identAt(s, i-1):
+	case l.dollarQuotes && c == sqltext.Dollar && !identAt(s, i-byteLen):
 		return dollarEnd(s, i)
 	}
 	return i, nil
 }
 
 func (l lexicon) dashComment(after string) bool {
-	return !l.dashCommentNeedsSpace || after == "" || after[0] <= ' '
+	return !l.dashCommentNeedsSpace || after == endOfInput || after[firstByte] <= maxWhitespace
 }
 
 func (l lexicon) hashComment(after string) bool {
@@ -66,85 +99,85 @@ func (l lexicon) hashComment(after string) bool {
 	case hashAnywhere:
 		return true
 	case hashBeforeSpaceOrBang:
-		return strings.HasPrefix(after, " ") || strings.HasPrefix(after, "!")
+		return strings.HasPrefix(after, sqltext.Space) || strings.HasPrefix(after, shebangMark)
 	}
 	return false
 }
 
 func (l lexicon) executable(comment string) bool {
-	return l.executableComments && (strings.HasPrefix(comment, "/*!") || strings.HasPrefix(comment, "/*M!"))
+	return l.executableComments && (strings.HasPrefix(comment, sqltext.MySQLExecutable) || strings.HasPrefix(comment, sqltext.MariaDBExecutable))
 }
 
 func (l lexicon) commentEnd(s string, i int) (int, error) {
-	depth := 0
-	for j := i; j+1 < len(s); j++ {
+	depth := topLevel
+	for j := i; j+byteLen < len(s); j++ {
 		switch {
-		case s[j] == '/' && s[j+1] == '*' && (depth == 0 || l.nestedComments):
+		case strings.HasPrefix(s[j:], sqltext.BlockCommentOpen) && (depth == topLevel || l.nestedComments):
 			depth++
 			j++
-		case s[j] == '*' && s[j+1] == '/':
+		case strings.HasPrefix(s[j:], sqltext.BlockCommentClose):
 			depth--
 			j++
-			if depth == 0 {
-				return j + 1, nil
+			if depth == topLevel {
+				return j + byteLen, nil
 			}
 		}
 	}
-	return 0, unterminated("comment", i)
+	return noEnd, unterminated(blockComment, i)
 }
 
 func quotedEnd(s string, open int, backslash bool) (int, error) {
 	q := s[open]
-	for j := open + 1; j < len(s); j++ {
+	for j := open + byteLen; j < len(s); j++ {
 		switch {
-		case backslash && s[j] == '\\':
+		case backslash && s[j] == sqltext.Backslash:
 			j++
 		case s[j] != q:
-		case j+1 < len(s) && s[j+1] == q:
+		case j+byteLen < len(s) && s[j+byteLen] == q:
 			j++
 		default:
-			return j + 1, nil
+			return j + byteLen, nil
 		}
 	}
-	return 0, unterminated(fmt.Sprintf("%c quote", q), open)
+	return noEnd, unterminated(fmt.Sprintf(errFmtQuote, q), open)
 }
 
 func closedBy(s string, i int, closer, what string) (int, error) {
-	end := strings.Index(s[i+1:], closer)
-	if end < 0 {
-		return 0, unterminated(what, i)
+	end := strings.Index(s[i+byteLen:], closer)
+	if end == notFound {
+		return noEnd, unterminated(what, i)
 	}
-	return i + 1 + end + len(closer), nil
+	return i + byteLen + end + len(closer), nil
 }
 
 func lineEnd(s string, i int) int {
-	if end := strings.IndexByte(s[i:], '\n'); end >= 0 {
+	if end := strings.IndexByte(s[i:], sqltext.Newline); end != notFound {
 		return i + end
 	}
 	return len(s)
 }
 
 func dollarEnd(s string, i int) (int, error) {
-	n := i + 1
-	for n < len(s) && (isTagStart(s[n]) || n > i+1 && isDigit(s[n])) {
+	n := i + byteLen
+	for n < len(s) && (isTagStart(s[n]) || n > i+byteLen && isDigit(s[n])) {
 		n++
 	}
-	if n == len(s) || s[n] != '$' {
+	if n == len(s) || s[n] != sqltext.Dollar {
 		return i, nil
 	}
-	return closedBy(s, i, s[i:n+1], "dollar-quoted string")
+	return closedBy(s, i, s[i:n+byteLen], dollarQuotedString)
 }
 
 func identAt(s string, i int) bool {
-	return i >= 0 && (isTagStart(s[i]) || isDigit(s[i]) || s[i] == '$')
+	return i >= firstByte && (isTagStart(s[i]) || isDigit(s[i]) || s[i] == sqltext.Dollar)
 }
 
 func isTagStart(c byte) bool {
-	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' || c >= 0x80
+	return c >= firstLower && c <= lastLower || c >= firstUpper && c <= lastUpper || c == sqltext.Underscore || c >= utf8.RuneSelf
 }
 
-func isDigit(c byte) bool { return c >= '0' && c <= '9' }
+func isDigit(c byte) bool { return c >= firstDigit && c <= lastDigit }
 
 func unterminated(what string, at int) error {
-	return fmt.Errorf("unterminated %s at byte %d", what, at)
+	return fmt.Errorf(errFmtUnterminated, what, at)
 }

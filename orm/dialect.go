@@ -9,6 +9,162 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/stubbedev/storm/internal/engine"
+	"github.com/stubbedev/storm/internal/sqltext"
+)
+
+const (
+	keywordNot        = " NOT"
+	keywordLike       = " LIKE "
+	keywordILike      = " ILIKE "
+	keywordGlob       = " GLOB "
+	escapeBackslash   = ` ESCAPE '\'`
+	keywordOr         = " OR "
+	keywordAnd        = " AND "
+	keywordAsc        = " ASC"
+	keywordDesc       = " DESC"
+	keywordLimit      = " LIMIT "
+	keywordOffset     = " OFFSET "
+	isNull            = " IS NULL"
+	isNotNull         = " IS NOT NULL"
+	insertVerb        = "INSERT"
+	updateKeyword     = "UPDATE "
+	setKeyword        = " SET"
+	deleteFrom        = "DELETE FROM "
+	truncateTable     = "TRUNCATE TABLE "
+	castOpen          = "CAST("
+	castToInteger     = ") AS INTEGER)"
+	randomFn          = "RANDOM()"
+	lowerFn           = "LOWER"
+	upperFn           = "UPPER"
+	jsonArrayLength   = "json_array_length"
+	intTrue           = "1"
+	intFalse          = "0"
+	maxUint64Limit    = "18446744073709551615"
+	unsupportedMetric = "orm_vector_metric_unsupported("
+)
+
+const (
+	noWaitClause           = " NOWAIT"
+	skipLockedClause       = " SKIP LOCKED"
+	forUpdateClause        = " FOR UPDATE"
+	forShareClause         = " FOR SHARE"
+	errLockWaitWithoutLock = "orm: NoWait and SkipLocked need LockForUpdate or SharedLock"
+)
+
+const (
+	driverSQLite3  = "sqlite3"
+	driverLibSQL   = "libsql"
+	driverPgx      = "pgx"
+	driverPq       = "pq"
+	driverDuckDBGo = "duckdb-go"
+)
+
+const (
+	sqliteUnboundedLimit       = "-1"
+	sqliteYearFormat           = "%Y"
+	sqliteMonthFormat          = "%m"
+	sqliteDayFormat            = "%d"
+	sqliteStrftimeOpen         = "CAST(strftime('"
+	quotedArgEnd               = "', "
+	sqliteJSONExtract          = "json_extract("
+	sqliteJSONType             = "json_type("
+	sqliteVectorComponentOpen  = "(je.value - json_extract("
+	sqliteVectorComponentClose = ", '$[' || je.key || ']'))"
+	sqliteVectorSumOpen        = "sqrt((SELECT sum("
+	sqliteVectorTimes          = " * "
+	sqliteVectorFromEach       = ") FROM json_each("
+	sqliteVectorClose          = ") je))"
+	sqliteJSONEachExists       = "EXISTS (SELECT 1 FROM json_each("
+	sqliteJSONEachValueIn      = ") WHERE value IN ("
+	errFmtReadingArgument      = "orm: reading the value of a %T argument: %w"
+)
+
+const (
+	globAnyRun     = '*'
+	globOneChar    = '?'
+	globClassOpen  = '['
+	globClassClose = "]"
+)
+
+const (
+	postgresIdentifierLimit = 63
+	pgArrayOpen             = "{"
+	pgArrayClose            = "}"
+	pgArraySeparator        = ","
+	pgJSONB                 = "::jsonb"
+	pgJSONBPathText         = ")::jsonb #>> "
+	pgJSONBPath             = ")::jsonb #> "
+	pgJSONBContainsAny      = ")::jsonb @> ANY (ARRAY["
+	arrayCallClose          = "])"
+	pgBigint                = "bigint"
+	pgDoublePrecision       = "double precision"
+	pgCastExtract           = "CAST(EXTRACT("
+	pgToTSVector            = "to_tsvector('english', "
+	pgPlainToTSQuery        = ") @@ plainto_tsquery('english', "
+	pgRestartIdentity       = " RESTART IDENTITY CASCADE"
+	pgL2                    = "<->"
+	pgCosine                = "<=>"
+	pgInnerProduct          = "<#>"
+	pgVector                = "::vector"
+	pgJSONBArrayLength      = "jsonb_array_length(("
+	pgJSONBClose            = ")::jsonb)"
+)
+
+const (
+	mysqlIdentifierLimit  = 64
+	mysqlBackslashQuotes  = `'"`
+	mysqlRandom           = "RAND()"
+	mysqlCastDouble       = " AS DOUBLE))"
+	mysqlNullsLast        = " IS NULL, "
+	mysqlNullsFirst       = " IS NULL DESC, "
+	mysqlCastBinary       = " AS BINARY)"
+	mysqlInsertIgnore     = "INSERT IGNORE"
+	mysqlOnDuplicateKey   = " ON DUPLICATE KEY UPDATE "
+	mysqlValuesOf         = " = VALUES("
+	mysqlJSONExtract      = "JSON_UNQUOTE(JSON_EXTRACT("
+	mysqlSigned           = "SIGNED"
+	sqlDouble             = "DOUBLE"
+	mysqlJSONContains     = "JSON_CONTAINS("
+	mysqlJSONOverlaps     = "JSON_OVERLAPS("
+	mysqlJSONLength       = "JSON_LENGTH"
+	mysqlJSONContainsPath = "JSON_CONTAINS_PATH("
+	mysqlOnePath          = ", 'one', "
+	mysqlMatch            = "MATCH ("
+	mysqlAgainst          = ") AGAINST ("
+	mysqlNaturalLanguage  = " IN NATURAL LANGUAGE MODE)"
+	mysqlStringToVector   = "STRING_TO_VECTOR"
+	mysqlDistance         = "DISTANCE("
+	mysqlEuclidean        = "'EUCLIDEAN'"
+	mysqlCosine           = "'COSINE'"
+	mysqlDot              = "'DOT'"
+)
+
+const (
+	mariadbShareMode = " LOCK IN SHARE MODE"
+	mariadbFromText  = "VEC_FromText"
+	mariadbEuclidean = "VEC_DISTANCE_EUCLIDEAN("
+	mariadbCosine    = "VEC_DISTANCE_COSINE("
+)
+
+const (
+	onConflictClause    = " ON CONFLICT"
+	conflictTargetOpen  = " ("
+	doNothing           = " DO NOTHING"
+	doUpdateSet         = " DO UPDATE SET "
+	excludedColumn      = " = excluded."
+	nullsLastClause     = " NULLS LAST"
+	nullsFirstClause    = " NULLS FIRST"
+	quotePairLen        = 2
+	jsonPathRoot        = "$"
+	jsonPathSeparator   = "."
+	caseWhen            = "CASE WHEN "
+	thenNullElse        = " IS NULL THEN NULL ELSE "
+	caseEnd             = " END"
+	caseOpen            = "CASE "
+	jsonBoolCases       = " WHEN 'true' THEN TRUE WHEN 'false' THEN FALSE END"
+	errFmtJSONCondition = "orm: %T in a JSON condition cannot be encoded: %w"
 )
 
 // Dialect is everything that differs between database engines. Pick one per
@@ -95,7 +251,7 @@ type rowLock struct {
 
 func (l rowLock) render(b *SQL) {
 	if l.wait != WaitForLocks && l.mode == NoLock {
-		b.fail(errors.New("orm: NoWait and SkipLocked need LockForUpdate or SharedLock"))
+		b.fail(errors.New(errLockWaitWithoutLock))
 		return
 	}
 	b.Write(b.Dialect.Lock(l.mode, l.wait))
@@ -103,10 +259,10 @@ func (l rowLock) render(b *SQL) {
 
 // lockClause appends the wait policy to a lock clause; no lock is no clause.
 func lockClause(clause string, w LockWait) string {
-	if clause == "" {
-		return ""
+	if clause == noClause {
+		return noClause
 	}
-	return clause + map[LockWait]string{NoWait: " NOWAIT", SkipLocked: " SKIP LOCKED"}[w]
+	return clause + map[LockWait]string{NoWait: noWaitClause, SkipLocked: skipLockedClause}[w]
 }
 
 var (
@@ -119,17 +275,17 @@ var (
 // DialectFor maps a database/sql driver name to a dialect.
 func DialectFor(driver string) (Dialect, bool) {
 	switch driver {
-	case "sqlite", "sqlite3", "libsql":
+	case engine.SQLite, driverSQLite3, driverLibSQL:
 		return SQLite, true
-	case "postgres", "pgx", "pq":
+	case engine.Postgres, driverPgx, driverPq:
 		return Postgres, true
-	case "mysql":
+	case engine.MySQL:
 		return MySQL, true
-	case "mariadb":
+	case engine.MariaDB:
 		return MariaDB, true
-	case "duckdb", "duckdb-go":
+	case engine.DuckDB, driverDuckDBGo:
 		return DuckDB, true
-	case "clickhouse":
+	case engine.ClickHouse:
 		return ClickHouse, true
 	}
 	return nil, false
@@ -139,19 +295,19 @@ func DialectFor(driver string) (Dialect, bool) {
 
 type sqliteDialect struct{}
 
-func (sqliteDialect) Name() string                   { return "sqlite" }
+func (sqliteDialect) Name() string                   { return engine.SQLite }
 func (sqliteDialect) lexicon() lexicon               { return lexicon{bracketIdents: true} }
-func (sqliteDialect) Placeholder(int) string         { return "?" }
-func (sqliteDialect) IdentQuote() byte               { return '"' }
-func (sqliteDialect) Bool(v bool) string             { return map[bool]string{true: "1", false: "0"}[v] }
+func (sqliteDialect) Placeholder(int) string         { return string(sqltext.Placeholder) }
+func (sqliteDialect) IdentQuote() byte               { return sqltext.DoubleQuote }
+func (sqliteDialect) Bool(v bool) string             { return map[bool]string{true: intTrue, false: intFalse}[v] }
 func (sqliteDialect) Returning() bool                { return true }
 func (sqliteDialect) AutoKeys() bool                 { return true }
-func (sqliteDialect) InsertVerb(bool) string         { return "INSERT" }
-func (sqliteDialect) Lock(LockMode, LockWait) string { return "" } // SQLite locks the whole database
+func (sqliteDialect) InsertVerb(bool) string         { return insertVerb }
+func (sqliteDialect) Lock(LockMode, LockWait) string { return noClause } // SQLite locks the whole database
 
-func (sqliteDialect) Random() string         { return "RANDOM()" }
+func (sqliteDialect) Random() string         { return randomFn }
 func (sqliteDialect) Avg(b *SQL, e AnyExpr)  { fn(b, AggregateAvg.String(), e) }
-func (sqliteDialect) Limit(b *SQL, l, o int) { limit(b, l, o, "-1") }
+func (sqliteDialect) Limit(b *SQL, l, o int) { limit(b, l, o, sqliteUnboundedLimit) }
 
 func (sqliteDialect) OrderNulls(b *SQL, e AnyExpr, desc bool, nulls Nulls) {
 	if nullsSmallest(desc, nulls) {
@@ -160,7 +316,7 @@ func (sqliteDialect) OrderNulls(b *SQL, e AnyExpr, desc bool, nulls Nulls) {
 	}
 	orderNulls(b, e, desc, nulls)
 }
-func (sqliteDialect) JSONLength(b *SQL, e AnyExpr) { fn(b, "json_array_length", e) }
+func (sqliteDialect) JSONLength(b *SQL, e AnyExpr) { fn(b, jsonArrayLength, e) }
 
 func (sqliteDialect) OnConflict(b *SQL, ignore bool, uniqueBy, update []string) {
 	onConflict(b, ignore, uniqueBy, update)
@@ -171,7 +327,7 @@ func (sqliteDialect) OnConflict(b *SQL, ignore bool, uniqueBy, update []string) 
 // compares times as text, so every bound time takes this one form; the
 // driver's own form (with an offset, or Go's time.String) would compare
 // wrongly against rows written in SQLite's.
-const sqliteTime = "2006-01-02 15:04:05.999999999"
+const sqliteTime = sqltext.TimestampLayout
 
 // renderArg binds a time, or a value whose driver value is a time, as
 // sqliteTime text.
@@ -179,7 +335,7 @@ func (sqliteDialect) renderArg(b *SQL, v any) bool {
 	if valuer, ok := v.(driver.Valuer); ok {
 		dv, err := valuer.Value()
 		if err != nil {
-			b.fail(fmt.Errorf("orm: reading the value of a %T argument: %w", v, err))
+			b.fail(fmt.Errorf(errFmtReadingArgument, v, err))
 			return true
 		}
 		if _, isTime := dv.(time.Time); !isTime {
@@ -197,31 +353,31 @@ func (sqliteDialect) renderArg(b *SQL, v any) bool {
 
 func (sqliteDialect) DatePart(b *SQL, part string, e AnyExpr) {
 	switch part {
-	case "date", "time":
+	case datePartDate, datePartTime:
 		fn(b, part, e)
 	default:
-		f := map[string]string{"year": "%Y", "month": "%m", "day": "%d"}[part]
-		b.Write("CAST(strftime('", f, "', ")
+		f := map[string]string{datePartYear: sqliteYearFormat, datePartMonth: sqliteMonthFormat, datePartDay: sqliteDayFormat}[part]
+		b.Write(sqliteStrftimeOpen, f, quotedArgEnd)
 		e.build(b)
-		b.Write(") AS INTEGER)")
+		b.Write(castToInteger)
 	}
 }
 
 func (sqliteDialect) JSONExtract(b *SQL, e AnyExpr, path []string, _ JSONKind) {
-	b.Write("json_extract(")
+	b.Write(sqliteJSONExtract)
 	e.build(b)
-	b.Write(", ")
+	b.Write(sqltext.ListSeparator)
 	b.Arg(jsonPath(path))
-	b.Write(")")
+	b.Write(sqltext.CloseParen)
 }
 
 func (sqliteDialect) JSONHasKey(b *SQL, e AnyExpr, path []string) {
 	nullForNull(b, e, func(b *SQL) {
-		b.Write("json_type(")
+		b.Write(sqliteJSONType)
 		e.build(b)
-		b.Write(", ")
+		b.Write(sqltext.ListSeparator)
 		b.Arg(jsonPath(path))
-		b.Write(") IS NOT NULL")
+		b.Write(sqltext.CloseParen + isNotNull)
 	})
 }
 
@@ -233,14 +389,14 @@ func (sqliteDialect) FullText(b *SQL, exprs []AnyExpr, term string) { likeAny(b,
 // is GLOB over the pattern translated to GLOB's wildcards.
 func (sqliteDialect) Like(b *SQL, e AnyExpr, pattern string, caseless, not bool) {
 	e.build(b)
-	b.Write(map[bool]string{true: " NOT", false: ""}[not])
+	b.Write(map[bool]string{true: keywordNot, false: noClause}[not])
 	if caseless {
-		b.Write(" LIKE ")
+		b.Write(keywordLike)
 		b.Arg(pattern)
-		b.Write(` ESCAPE '\'`)
+		b.Write(escapeBackslash)
 		return
 	}
-	b.Write(" GLOB ")
+	b.Write(keywordGlob)
 	b.Arg(globPattern(pattern))
 }
 
@@ -254,12 +410,12 @@ func globPattern(pattern string) string {
 		case escaped:
 			escaped = false
 			g.WriteString(globLiteral(r))
-		case r == '\\':
+		case r == sqltext.Backslash:
 			escaped = true
-		case r == '%':
-			g.WriteByte('*')
-		case r == '_':
-			g.WriteByte('?')
+		case r == likeAnyRun:
+			g.WriteByte(globAnyRun)
+		case r == likeOneChar:
+			g.WriteByte(globOneChar)
 		default:
 			g.WriteString(globLiteral(r))
 		}
@@ -268,68 +424,68 @@ func globPattern(pattern string) string {
 }
 
 func globLiteral(r rune) string {
-	if r == '*' || r == '?' || r == '[' {
-		return "[" + string(r) + "]"
+	if r == globAnyRun || r == globOneChar || r == globClassOpen {
+		return string(globClassOpen) + string(r) + globClassClose
 	}
 	return string(r)
 }
 
 // likeAny matches term anywhere in any of exprs, ignoring case.
 func likeAny(b *SQL, exprs []AnyExpr, term string) {
-	b.Write("(")
+	b.Write(sqltext.OpenParen)
 	for i, e := range exprs {
-		if i > 0 {
-			b.Write(" OR ")
+		if i > firstIndex {
+			b.Write(keywordOr)
 		}
-		b.Dialect.Like(b, e, "%"+EscapeLike(term)+"%", true, false)
+		b.Dialect.Like(b, e, string(likeAnyRun)+EscapeLike(term)+string(likeAnyRun), true, false)
 	}
-	b.Write(")")
+	b.Write(sqltext.CloseParen)
 }
 
 // standardLike is LIKE / ILIKE with an explicit backslash escape
 // (Postgres, DuckDB).
 func standardLike(b *SQL, e AnyExpr, pattern string, caseless, not bool) {
 	e.build(b)
-	b.Write(map[bool]string{true: " NOT", false: ""}[not])
-	b.Write(map[bool]string{true: " ILIKE ", false: " LIKE "}[caseless])
+	b.Write(map[bool]string{true: keywordNot, false: noClause}[not])
+	b.Write(map[bool]string{true: keywordILike, false: keywordLike}[caseless])
 	b.Arg(pattern)
-	b.Write(` ESCAPE '\'`)
+	b.Write(escapeBackslash)
 }
 
 func (d sqliteDialect) Truncate(table string) []string {
-	return []string{"DELETE FROM " + quoteIdent(d, table), "DELETE FROM sqlite_sequence WHERE name = " + stringLiteral(d, table)}
+	return []string{deleteFrom + quoteIdent(d, table), sqltext.ResetSQLiteSequence + stringLiteral(d, table)}
 }
 
 func (sqliteDialect) UpdatePrefix(b *SQL, table string) {
-	b.Write("UPDATE ")
+	b.Write(updateKeyword)
 	b.Ident(table)
-	b.Write(" SET")
+	b.Write(setKeyword)
 }
 
 func (sqliteDialect) DeletePrefix(b *SQL, table string) {
-	b.Write("DELETE FROM ")
+	b.Write(deleteFrom)
 	b.Ident(table)
 }
 
 func (sqliteDialect) VectorDistance(b *SQL, e AnyExpr, arg any, m VectorMetric) {
 	if m != L2 {
-		b.Write("orm_vector_metric_unsupported(")
+		b.Write(unsupportedMetric)
 		e.build(b)
-		b.Write(")")
+		b.Write(sqltext.CloseParen)
 		return
 	}
 	component := func() {
-		b.Write("(je.value - json_extract(")
+		b.Write(sqliteVectorComponentOpen)
 		b.Arg(arg)
-		b.Write(", '$[' || je.key || ']'))")
+		b.Write(sqliteVectorComponentClose)
 	}
-	b.Write("sqrt((SELECT sum(")
+	b.Write(sqliteVectorSumOpen)
 	component()
-	b.Write(" * ")
+	b.Write(sqliteVectorTimes)
 	component()
-	b.Write(") FROM json_each(")
+	b.Write(sqliteVectorFromEach)
 	e.build(b)
-	b.Write(") je))")
+	b.Write(sqliteVectorClose)
 }
 
 // JSONContains propagates NULL for a NULL document, like Postgres and MySQL,
@@ -340,11 +496,11 @@ func (sqliteDialect) JSONContains(b *SQL, e AnyExpr, v any) {
 
 func (sqliteDialect) JSONOverlaps(b *SQL, e AnyExpr, v any) {
 	nullForNull(b, e, func(b *SQL) {
-		b.Write("EXISTS (SELECT 1 FROM json_each(")
+		b.Write(sqliteJSONEachExists)
 		e.build(b)
-		b.Write(") WHERE value IN (")
+		b.Write(sqliteJSONEachValueIn)
 		writeList(b, v)
-		b.Write("))")
+		b.Write(sqltext.CloseParen + sqltext.CloseParen)
 	})
 }
 
@@ -354,17 +510,17 @@ type postgresDialect struct{}
 
 var postgresLexicon = lexicon{eStrings: true, dollarQuotes: true, nestedComments: true}
 
-func (postgresDialect) Name() string             { return "postgres" }
+func (postgresDialect) Name() string             { return engine.Postgres }
 func (postgresDialect) lexicon() lexicon         { return postgresLexicon }
-func (postgresDialect) Placeholder(n int) string { return "$" + strconv.Itoa(n) }
-func (postgresDialect) IdentQuote() byte         { return '"' }
+func (postgresDialect) Placeholder(n int) string { return string(sqltext.Dollar) + strconv.Itoa(n) }
+func (postgresDialect) IdentQuote() byte         { return sqltext.DoubleQuote }
 func (postgresDialect) Bool(v bool) string       { return strings.ToUpper(strconv.FormatBool(v)) }
 func (postgresDialect) Returning() bool          { return true }
 func (postgresDialect) AutoKeys() bool           { return true }
-func (postgresDialect) InsertVerb(bool) string   { return "INSERT" }
-func (postgresDialect) Random() string           { return "RANDOM()" }
+func (postgresDialect) InsertVerb(bool) string   { return insertVerb }
+func (postgresDialect) Random() string           { return randomFn }
 func (postgresDialect) Avg(b *SQL, e AnyExpr)    { fn(b, AggregateAvg.String(), e) }
-func (postgresDialect) Limit(b *SQL, l, o int)   { limit(b, l, o, "") }
+func (postgresDialect) Limit(b *SQL, l, o int)   { limit(b, l, o, noClause) }
 
 func (postgresDialect) OrderNulls(b *SQL, e AnyExpr, desc bool, nulls Nulls) {
 	if !nullsSmallest(desc, nulls) {
@@ -374,7 +530,7 @@ func (postgresDialect) OrderNulls(b *SQL, e AnyExpr, desc bool, nulls Nulls) {
 	orderNulls(b, e, desc, nulls)
 }
 
-func (postgresDialect) identifierLimit() (int, bool) { return 63, false }
+func (postgresDialect) identifierLimit() (int, bool) { return postgresIdentifierLimit, false }
 
 func (postgresDialect) Like(b *SQL, e AnyExpr, pattern string, caseless, not bool) {
 	standardLike(b, e, pattern, caseless, not)
@@ -383,7 +539,7 @@ func (postgresDialect) Like(b *SQL, e AnyExpr, pattern string, caseless, not boo
 func (postgresDialect) lateralJoins() bool { return true }
 
 func (postgresDialect) Lock(m LockMode, w LockWait) string {
-	return lockClause(map[LockMode]string{ForUpdate: " FOR UPDATE", ForShare: " FOR SHARE"}[m], w)
+	return lockClause(map[LockMode]string{ForUpdate: forUpdateClause, ForShare: forShareClause}[m], w)
 }
 
 func (postgresDialect) OnConflict(b *SQL, ignore bool, uniqueBy, update []string) {
@@ -392,25 +548,25 @@ func (postgresDialect) OnConflict(b *SQL, ignore bool, uniqueBy, update []string
 
 func (postgresDialect) DatePart(b *SQL, part string, e AnyExpr) {
 	switch part {
-	case "date", "time":
-		b.Write("CAST(")
+	case datePartDate, datePartTime:
+		b.Write(castOpen)
 		e.build(b)
-		b.Write(" AS ", strings.ToUpper(part), ")")
+		b.Write(sqltext.As, strings.ToUpper(part), sqltext.CloseParen)
 	default:
-		b.Write("CAST(EXTRACT(", strings.ToUpper(part), " FROM ")
+		b.Write(pgCastExtract, strings.ToUpper(part), sqltext.From)
 		e.build(b)
-		b.Write(") AS INTEGER)")
+		b.Write(castToInteger)
 	}
 }
 
 func (postgresDialect) JSONExtract(b *SQL, e AnyExpr, path []string, kind JSONKind) {
 	castText(b, func(b *SQL) {
-		b.Write("((")
+		b.Write(sqltext.OpenParen + sqltext.OpenParen)
 		e.build(b)
-		b.Write(")::jsonb #>> ")
-		b.Arg("{" + strings.Join(path, ",") + "}")
-		b.Write(")")
-	}, kind, "bigint", "double precision")
+		b.Write(pgJSONBPathText)
+		b.Arg(pgArrayOpen + strings.Join(path, pgArraySeparator) + pgArrayClose)
+		b.Write(sqltext.CloseParen)
+	}, kind, pgBigint, pgDoublePrecision)
 }
 
 func (postgresDialect) JSONContains(b *SQL, e AnyExpr, v any) {
@@ -420,72 +576,72 @@ func (postgresDialect) JSONContains(b *SQL, e AnyExpr, v any) {
 // JSONOverlaps tests containment of each value as a one-element array, so
 // strings, numbers and booleans all match by JSON equality.
 func (postgresDialect) JSONOverlaps(b *SQL, e AnyExpr, v any) {
-	b.Write("(")
+	b.Write(sqltext.OpenParen)
 	e.build(b)
-	b.Write(")::jsonb @> ANY (ARRAY[")
+	b.Write(pgJSONBContainsAny)
 	for i, x := range sliceOf(v) {
-		if i > 0 {
-			b.Write(", ")
+		if i > firstIndex {
+			b.Write(sqltext.ListSeparator)
 		}
 		jsonArg(b, []any{x})
-		b.Write("::jsonb")
+		b.Write(pgJSONB)
 	}
-	b.Write("])")
+	b.Write(arrayCallClose)
 }
 
 func (postgresDialect) JSONHasKey(b *SQL, e AnyExpr, path []string) {
 	nullForNull(b, e, func(b *SQL) {
-		b.Write("(")
+		b.Write(sqltext.OpenParen)
 		e.build(b)
-		b.Write(")::jsonb #> ")
-		b.Arg("{" + strings.Join(path, ",") + "}")
-		b.Write(" IS NOT NULL")
+		b.Write(pgJSONBPath)
+		b.Arg(pgArrayOpen + strings.Join(path, pgArraySeparator) + pgArrayClose)
+		b.Write(isNotNull)
 	})
 }
 
 // FullText matches the expression index the schema grammar creates for
 // FullText(...) columns, so Postgres can use it.
 func (postgresDialect) FullText(b *SQL, exprs []AnyExpr, term string) {
-	b.Write("(")
+	b.Write(sqltext.OpenParen)
 	for i, e := range exprs {
-		if i > 0 {
-			b.Write(" || ")
+		if i > firstIndex {
+			b.Write(sqltext.Concat)
 		}
-		b.Write("to_tsvector('english', ")
+		b.Write(pgToTSVector)
 		e.build(b)
-		b.Write(")")
+		b.Write(sqltext.CloseParen)
 	}
-	b.Write(") @@ plainto_tsquery('english', ")
+	b.Write(pgPlainToTSQuery)
 	b.Arg(term)
-	b.Write(")")
+	b.Write(sqltext.CloseParen)
 }
 
 func (d postgresDialect) Truncate(table string) []string {
-	return []string{"TRUNCATE TABLE " + quoteIdent(d, table) + " RESTART IDENTITY CASCADE"}
+	return []string{truncateTable + quoteIdent(d, table) + pgRestartIdentity}
 }
 
 func (postgresDialect) UpdatePrefix(b *SQL, table string) {
-	b.Write("UPDATE ")
+	b.Write(updateKeyword)
 	b.Ident(table)
-	b.Write(" SET")
+	b.Write(setKeyword)
 }
 
 func (postgresDialect) DeletePrefix(b *SQL, table string) {
-	b.Write("DELETE FROM ")
+	b.Write(deleteFrom)
 	b.Ident(table)
 }
 
 func (postgresDialect) VectorDistance(b *SQL, e AnyExpr, arg any, m VectorMetric) {
 	e.build(b)
-	b.Write(" ", map[VectorMetric]string{L2: "<->", Cosine: "<=>", InnerProduct: "<#>"}[m], " ")
+	b.Write(sqltext.Space, map[VectorMetric]string{L2: pgL2, Cosine: pgCosine, InnerProduct: pgInnerProduct}[m], sqltext.Space)
 	b.Arg(arg)
-	b.Write("::vector")
+	b.Write(pgVector)
 }
 
 func (postgresDialect) JSONLength(b *SQL, e AnyExpr) {
-	b.Write("jsonb_array_length((")
+	b.Write(pgJSONBArrayLength)
 	e.build(b)
-	b.Write(")::jsonb)")
+	b.Write(pgJSONBClose)
 }
 
 // ---------------------------------------------------------------------------
@@ -493,29 +649,29 @@ func (postgresDialect) JSONLength(b *SQL, e AnyExpr) {
 type mysqlDialect struct{}
 
 var mysqlLexicon = lexicon{
-	backslashQuotes:       `'"`,
+	backslashQuotes:       mysqlBackslashQuotes,
 	executableComments:    true,
 	dashCommentNeedsSpace: true,
 	hashComments:          hashAnywhere,
 }
 
-func (mysqlDialect) Name() string           { return "mysql" }
+func (mysqlDialect) Name() string           { return engine.MySQL }
 func (mysqlDialect) lexicon() lexicon       { return mysqlLexicon }
-func (mysqlDialect) Placeholder(int) string { return "?" }
-func (mysqlDialect) IdentQuote() byte       { return '`' }
-func (mysqlDialect) Bool(v bool) string     { return map[bool]string{true: "1", false: "0"}[v] }
+func (mysqlDialect) Placeholder(int) string { return string(sqltext.Placeholder) }
+func (mysqlDialect) IdentQuote() byte       { return sqltext.Backtick }
+func (mysqlDialect) Bool(v bool) string     { return map[bool]string{true: intTrue, false: intFalse}[v] }
 func (mysqlDialect) Returning() bool        { return false }
 func (mysqlDialect) AutoKeys() bool         { return true }
-func (mysqlDialect) Random() string         { return "RAND()" }
-func (mysqlDialect) Limit(b *SQL, l, o int) { limit(b, l, o, "18446744073709551615") }
+func (mysqlDialect) Random() string         { return mysqlRandom }
+func (mysqlDialect) Limit(b *SQL, l, o int) { limit(b, l, o, maxUint64Limit) }
 
 func (mysqlDialect) Avg(b *SQL, e AnyExpr) {
-	b.Write(AggregateAvg.String(), "(CAST(")
+	b.Write(AggregateAvg.String(), sqltext.OpenParen+castOpen)
 	e.build(b)
-	b.Write(" AS DOUBLE))")
+	b.Write(mysqlCastDouble)
 }
 
-func (mysqlDialect) identifierLimit() (int, bool) { return 64, true }
+func (mysqlDialect) identifierLimit() (int, bool) { return mysqlIdentifierLimit, true }
 
 // OrderNulls on MySQL and MariaDB, which have no NULLS FIRST / LAST:
 // sorting on "e IS NULL" first puts the NULLs after every value, or
@@ -526,9 +682,9 @@ func (mysqlDialect) OrderNulls(b *SQL, e AnyExpr, desc bool, nulls Nulls) {
 		return
 	}
 	e.build(b)
-	b.Write(map[bool]string{false: " IS NULL, ", true: " IS NULL DESC, "}[nulls == NullsFirst])
+	b.Write(map[bool]string{false: mysqlNullsLast, true: mysqlNullsFirst}[nulls == NullsFirst])
 	e.build(b)
-	b.Write(map[bool]string{false: " ASC", true: " DESC"}[desc])
+	b.Write(map[bool]string{false: keywordAsc, true: keywordDesc}[desc])
 }
 
 // Like on MySQL and MariaDB, where LIKE follows the column's collation
@@ -537,48 +693,48 @@ func (mysqlDialect) OrderNulls(b *SQL, e AnyExpr, desc bool, nulls Nulls) {
 // Backslash is LIKE's default escape there.
 func (mysqlDialect) Like(b *SQL, e AnyExpr, pattern string, caseless, not bool) {
 	if caseless {
-		fn(b, "LOWER", e)
+		fn(b, lowerFn, e)
 	} else {
 		e.build(b)
 	}
-	b.Write(map[bool]string{true: " NOT", false: ""}[not], " LIKE ")
+	b.Write(map[bool]string{true: keywordNot, false: noClause}[not], keywordLike)
 	if caseless {
-		b.Write("LOWER(")
+		b.Write(lowerFn + sqltext.OpenParen)
 		b.Arg(pattern)
-		b.Write(")")
+		b.Write(sqltext.CloseParen)
 		return
 	}
-	b.Write("CAST(")
+	b.Write(castOpen)
 	b.Arg(pattern)
-	b.Write(" AS BINARY)")
+	b.Write(mysqlCastBinary)
 }
 
 func (mysqlDialect) InsertVerb(ignore bool) string {
 	if ignore {
-		return "INSERT IGNORE"
+		return mysqlInsertIgnore
 	}
-	return "INSERT"
+	return insertVerb
 }
 
 func (mysqlDialect) lateralJoins() bool { return true }
 
 func (mysqlDialect) Lock(m LockMode, w LockWait) string {
-	return lockClause(map[LockMode]string{ForUpdate: " FOR UPDATE", ForShare: " FOR SHARE"}[m], w)
+	return lockClause(map[LockMode]string{ForUpdate: forUpdateClause, ForShare: forShareClause}[m], w)
 }
 
 func (mysqlDialect) OnConflict(b *SQL, ignore bool, _, update []string) {
-	if ignore || len(update) == 0 {
+	if ignore || len(update) == emptyLen {
 		return // handled by INSERT IGNORE
 	}
-	b.Write(" ON DUPLICATE KEY UPDATE ")
+	b.Write(mysqlOnDuplicateKey)
 	for i, c := range update {
-		if i > 0 {
-			b.Write(", ")
+		if i > firstIndex {
+			b.Write(sqltext.ListSeparator)
 		}
 		b.Ident(c)
-		b.Write(" = VALUES(")
+		b.Write(mysqlValuesOf)
 		b.Ident(c)
-		b.Write(")")
+		b.Write(sqltext.CloseParen)
 	}
 }
 
@@ -586,76 +742,76 @@ func (mysqlDialect) DatePart(b *SQL, part string, e AnyExpr) { fn(b, strings.ToU
 
 func (mysqlDialect) JSONExtract(b *SQL, e AnyExpr, path []string, kind JSONKind) {
 	castText(b, func(b *SQL) {
-		b.Write("JSON_UNQUOTE(JSON_EXTRACT(")
+		b.Write(mysqlJSONExtract)
 		e.build(b)
-		b.Write(", ")
+		b.Write(sqltext.ListSeparator)
 		b.Arg(jsonPath(path))
-		b.Write("))")
-	}, kind, "SIGNED", "DOUBLE")
+		b.Write(sqltext.CloseParen + sqltext.CloseParen)
+	}, kind, mysqlSigned, sqlDouble)
 }
 
 func (mysqlDialect) JSONContains(b *SQL, e AnyExpr, v any) {
-	b.Write("JSON_CONTAINS(")
+	b.Write(mysqlJSONContains)
 	e.build(b)
-	b.Write(", ")
+	b.Write(sqltext.ListSeparator)
 	jsonArg(b, v)
-	b.Write(")")
+	b.Write(sqltext.CloseParen)
 }
 
 func (mysqlDialect) JSONOverlaps(b *SQL, e AnyExpr, v any) {
-	b.Write("JSON_OVERLAPS(")
+	b.Write(mysqlJSONOverlaps)
 	e.build(b)
-	b.Write(", ")
+	b.Write(sqltext.ListSeparator)
 	jsonArg(b, sliceOf(v))
-	b.Write(")")
+	b.Write(sqltext.CloseParen)
 }
 
-func (mysqlDialect) JSONLength(b *SQL, e AnyExpr) { fn(b, "JSON_LENGTH", e) }
+func (mysqlDialect) JSONLength(b *SQL, e AnyExpr) { fn(b, mysqlJSONLength, e) }
 
 func (mysqlDialect) JSONHasKey(b *SQL, e AnyExpr, path []string) {
-	b.Write("JSON_CONTAINS_PATH(")
+	b.Write(mysqlJSONContainsPath)
 	e.build(b)
-	b.Write(", 'one', ")
+	b.Write(mysqlOnePath)
 	b.Arg(jsonPath(path))
-	b.Write(")")
+	b.Write(sqltext.CloseParen)
 }
 
 func (mysqlDialect) FullText(b *SQL, exprs []AnyExpr, term string) {
-	b.Write("MATCH (")
+	b.Write(mysqlMatch)
 	for i, e := range exprs {
-		if i > 0 {
-			b.Write(", ")
+		if i > firstIndex {
+			b.Write(sqltext.ListSeparator)
 		}
 		e.build(b)
 	}
-	b.Write(") AGAINST (")
+	b.Write(mysqlAgainst)
 	b.Arg(term)
-	b.Write(" IN NATURAL LANGUAGE MODE)")
+	b.Write(mysqlNaturalLanguage)
 }
 
 func (d mysqlDialect) Truncate(table string) []string {
-	return []string{"TRUNCATE TABLE " + quoteIdent(d, table)}
+	return []string{truncateTable + quoteIdent(d, table)}
 }
 
 func (mysqlDialect) UpdatePrefix(b *SQL, table string) {
-	b.Write("UPDATE ")
+	b.Write(updateKeyword)
 	b.Ident(table)
-	b.Write(" SET")
+	b.Write(setKeyword)
 }
 
 func (mysqlDialect) DeletePrefix(b *SQL, table string) {
-	b.Write("DELETE FROM ")
+	b.Write(deleteFrom)
 	b.Ident(table)
 }
 
-func (mysqlDialect) renderArg(b *SQL, v any) bool { return wrapVector(b, v, "STRING_TO_VECTOR") }
+func (mysqlDialect) renderArg(b *SQL, v any) bool { return wrapVector(b, v, mysqlStringToVector) }
 
 func (mysqlDialect) VectorDistance(b *SQL, e AnyExpr, arg any, m VectorMetric) {
-	b.Write("DISTANCE(")
+	b.Write(mysqlDistance)
 	e.build(b)
-	b.Write(", ")
+	b.Write(sqltext.ListSeparator)
 	b.Arg(arg)
-	b.Write(", ", map[VectorMetric]string{L2: "'EUCLIDEAN'", Cosine: "'COSINE'", InnerProduct: "'DOT'"}[m], ")")
+	b.Write(sqltext.ListSeparator, map[VectorMetric]string{L2: mysqlEuclidean, Cosine: mysqlCosine, InnerProduct: mysqlDot}[m], sqltext.CloseParen)
 }
 
 // ---------------------------------------------------------------------------
@@ -665,52 +821,52 @@ func (mysqlDialect) VectorDistance(b *SQL, e AnyExpr, arg any, m VectorMetric) {
 // functions (MariaDB 11.7+).
 type mariadbDialect struct{ mysqlDialect }
 
-func (mariadbDialect) Name() string    { return "mariadb" }
+func (mariadbDialect) Name() string    { return engine.MariaDB }
 func (mariadbDialect) Returning() bool { return true }
 
 func (mariadbDialect) lateralJoins() bool { return false }
 
 func (mariadbDialect) Lock(m LockMode, w LockWait) string {
-	return lockClause(map[LockMode]string{ForUpdate: " FOR UPDATE", ForShare: " LOCK IN SHARE MODE"}[m], w)
+	return lockClause(map[LockMode]string{ForUpdate: forUpdateClause, ForShare: mariadbShareMode}[m], w)
 }
 
 // VectorDistance uses MariaDB's VEC_DISTANCE functions, which have no
 // inner-product form; that metric fails with an unknown-function error.
-func (mariadbDialect) renderArg(b *SQL, v any) bool { return wrapVector(b, v, "VEC_FromText") }
+func (mariadbDialect) renderArg(b *SQL, v any) bool { return wrapVector(b, v, mariadbFromText) }
 
 func (mariadbDialect) VectorDistance(b *SQL, e AnyExpr, arg any, m VectorMetric) {
-	b.Write(map[VectorMetric]string{L2: "VEC_DISTANCE_EUCLIDEAN(", Cosine: "VEC_DISTANCE_COSINE(", InnerProduct: "orm_vector_metric_unsupported("}[m])
+	b.Write(map[VectorMetric]string{L2: mariadbEuclidean, Cosine: mariadbCosine, InnerProduct: unsupportedMetric}[m])
 	e.build(b)
-	b.Write(", ")
+	b.Write(sqltext.ListSeparator)
 	b.Arg(arg)
-	b.Write(")")
+	b.Write(sqltext.CloseParen)
 }
 
 // ---------------------------------------------------------------------------
 
 func onConflict(b *SQL, ignore bool, uniqueBy, update []string) {
-	b.Write(" ON CONFLICT")
-	if len(uniqueBy) > 0 {
-		b.Write(" (")
+	b.Write(onConflictClause)
+	if len(uniqueBy) > emptyLen {
+		b.Write(conflictTargetOpen)
 		for i, c := range uniqueBy {
-			if i > 0 {
-				b.Write(", ")
+			if i > firstIndex {
+				b.Write(sqltext.ListSeparator)
 			}
 			b.Ident(c)
 		}
-		b.Write(")")
+		b.Write(sqltext.CloseParen)
 	}
-	if ignore || len(update) == 0 {
-		b.Write(" DO NOTHING")
+	if ignore || len(update) == emptyLen {
+		b.Write(doNothing)
 		return
 	}
-	b.Write(" DO UPDATE SET ")
+	b.Write(doUpdateSet)
 	for i, c := range update {
-		if i > 0 {
-			b.Write(", ")
+		if i > firstIndex {
+			b.Write(sqltext.ListSeparator)
 		}
 		b.Ident(c)
-		b.Write(" = excluded.")
+		b.Write(excludedColumn)
 		b.Ident(c)
 	}
 }
@@ -721,30 +877,30 @@ func nullsSmallest(desc bool, nulls Nulls) bool { return (nulls == NullsFirst) !
 
 func orderPlain(b *SQL, e AnyExpr, desc bool) {
 	e.build(b)
-	b.Write(map[bool]string{false: " ASC", true: " DESC"}[desc])
+	b.Write(map[bool]string{false: keywordAsc, true: keywordDesc}[desc])
 }
 
 func orderNulls(b *SQL, e AnyExpr, desc bool, nulls Nulls) {
 	e.build(b)
-	b.Write(map[bool]string{false: " ASC", true: " DESC"}[desc], map[bool]string{false: " NULLS LAST", true: " NULLS FIRST"}[nulls == NullsFirst])
+	b.Write(map[bool]string{false: keywordAsc, true: keywordDesc}[desc], map[bool]string{false: nullsLastClause, true: nullsFirstClause}[nulls == NullsFirst])
 }
 
 func limit(b *SQL, l, o int, unbounded string) {
 	switch {
-	case l > 0:
-		b.Write(" LIMIT ", strconv.Itoa(l))
-	case o > 0 && unbounded != "":
-		b.Write(" LIMIT ", unbounded)
+	case l > noLimit:
+		b.Write(keywordLimit, strconv.Itoa(l))
+	case o > noOffset && unbounded != noClause:
+		b.Write(keywordLimit, unbounded)
 	}
-	if o > 0 {
-		b.Write(" OFFSET ", strconv.Itoa(o))
+	if o > noOffset {
+		b.Write(keywordOffset, strconv.Itoa(o))
 	}
 }
 
 func fn(b *SQL, name string, e AnyExpr) {
-	b.Write(name, "(")
+	b.Write(name, sqltext.OpenParen)
 	e.build(b)
-	b.Write(")")
+	b.Write(sqltext.CloseParen)
 }
 
 func quoteIdent(d Dialect, id string) string {
@@ -757,24 +913,26 @@ func writeQuoted(sb *strings.Builder, d Dialect, id string) {
 	quote := d.IdentQuote()
 	escaped := string(quote)
 	if lexiconOf(d).backslashEscapes(quote) {
-		escaped += `\`
+		escaped += string(sqltext.Backslash)
 	}
-	sb.Grow(len(id) + 2)
+	sb.Grow(len(id) + quotePairLen)
 	sb.WriteByte(quote)
 	for {
 		i := strings.IndexAny(id, escaped)
-		if i < 0 {
+		if i == notFound {
 			break
 		}
-		sb.WriteString(id[:i+1])
+		sb.WriteString(id[:i+byteLen])
 		sb.WriteByte(id[i])
-		id = id[i+1:]
+		id = id[i+byteLen:]
 	}
 	sb.WriteString(id)
 	sb.WriteByte(quote)
 }
 
-func jsonPath(path []string) string { return "$." + strings.Join(path, ".") }
+func jsonPath(path []string) string {
+	return jsonPathRoot + jsonPathSeparator + strings.Join(path, jsonPathSeparator)
+}
 
 // writeList writes v (a slice or a single value) as a comma-separated list
 // of bound arguments.
@@ -807,7 +965,7 @@ func jsonKindOf[T any]() JSONKind {
 func jsonArg(b *SQL, v any) {
 	enc, err := json.Marshal(v)
 	if err != nil {
-		b.fail(fmt.Errorf("orm: %T in a JSON condition cannot be encoded: %w", v, err))
+		b.fail(fmt.Errorf(errFmtJSONCondition, v, err))
 		return
 	}
 	b.Arg(string(enc))
@@ -816,11 +974,11 @@ func jsonArg(b *SQL, v any) {
 // nullForNull writes f, or NULL when the document e is NULL, so a negated
 // JSON test excludes rows without JSON as SQL's NULL logic does.
 func nullForNull(b *SQL, e AnyExpr, f frag) {
-	b.Write("CASE WHEN ")
+	b.Write(caseWhen)
 	e.build(b)
-	b.Write(" IS NULL THEN NULL ELSE ")
+	b.Write(thenNullElse)
 	f(b)
-	b.Write(" END")
+	b.Write(caseEnd)
 }
 
 // castText writes text as kind with an SQL CAST; bools read their JSON
@@ -828,17 +986,17 @@ func nullForNull(b *SQL, e AnyExpr, f frag) {
 func castText(b *SQL, text frag, kind JSONKind, intType, floatType string) {
 	switch kind {
 	case JSONInt:
-		b.Write("CAST(")
+		b.Write(castOpen)
 		text(b)
-		b.Write(" AS ", intType, ")")
+		b.Write(sqltext.As, intType, sqltext.CloseParen)
 	case JSONFloat:
-		b.Write("CAST(")
+		b.Write(castOpen)
 		text(b)
-		b.Write(" AS ", floatType, ")")
+		b.Write(sqltext.As, floatType, sqltext.CloseParen)
 	case JSONBool:
-		b.Write("CASE ")
+		b.Write(caseOpen)
 		text(b)
-		b.Write(" WHEN 'true' THEN TRUE WHEN 'false' THEN FALSE END")
+		b.Write(jsonBoolCases)
 	default:
 		text(b)
 	}
@@ -848,8 +1006,8 @@ func writeList(b *SQL, v any) {
 	rv := reflect.ValueOf(v)
 	if rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array {
 		for i := range rv.Len() {
-			if i > 0 {
-				b.Write(", ")
+			if i > firstIndex {
+				b.Write(sqltext.ListSeparator)
 			}
 			b.Arg(rv.Index(i).Interface())
 		}

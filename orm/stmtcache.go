@@ -7,7 +7,14 @@ import (
 	"sync"
 )
 
-const defaultStatementCacheSize = 128
+const (
+	defaultStatementCacheSize = 128
+	noStatementCache          = 0
+	noRefs                    = 0
+	firstRef                  = 1
+
+	errFmtPreparing = "preparing the statement: %w"
+)
 
 type stmtCache struct {
 	db      *sql.DB
@@ -47,7 +54,7 @@ func preparesStatements(d Dialect) bool {
 
 func newStmtCache(db DB, d Dialect, size int) *stmtCache {
 	pool, ok := db.(*sql.DB)
-	if !ok || size == 0 || !preparesStatements(d) {
+	if !ok || size == noStatementCache || !preparesStatements(d) {
 		return nil
 	}
 	c := &stmtCache{db: pool, size: size, byQuery: make(map[string]*cachedStmt, size)}
@@ -56,7 +63,7 @@ func newStmtCache(db DB, d Dialect, size int) *stmtCache {
 }
 
 func (c *stmtCache) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
-	if len(args) == 0 {
+	if len(args) == emptyLen {
 		return c.db.QueryContext(ctx, query)
 	}
 	s, err := c.acquire(ctx, query)
@@ -71,7 +78,7 @@ func (c *stmtCache) QueryContext(ctx context.Context, query string, args ...any)
 }
 
 func (c *stmtCache) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
-	if len(args) == 0 {
+	if len(args) == emptyLen {
 		return c.db.ExecContext(ctx, query)
 	}
 	s, err := c.acquire(ctx, query)
@@ -91,7 +98,7 @@ func (c *stmtCache) acquire(ctx context.Context, query string) (*cachedStmt, err
 	}
 	stmt, err := c.db.PrepareContext(ctx, query)
 	if err != nil {
-		return nil, fmt.Errorf("preparing the statement: %w", err)
+		return nil, fmt.Errorf(errFmtPreparing, err)
 	}
 	c.mu.Lock()
 	if c.closed {
@@ -105,7 +112,7 @@ func (c *stmtCache) acquire(ctx context.Context, query string) (*cachedStmt, err
 		closeStmts(stmt)
 		return s, nil
 	}
-	s := &cachedStmt{query: query, stmt: stmt, refs: 1}
+	s := &cachedStmt{query: query, stmt: stmt, refs: firstRef}
 	c.byQuery[query] = s
 	c.pushFront(s)
 	var evicted []*sql.Stmt
@@ -142,7 +149,7 @@ func (c *stmtCache) evict(s *cachedStmt) *sql.Stmt {
 	s.unlink()
 	delete(c.byQuery, s.query)
 	s.evicted = true
-	if s.refs > 0 {
+	if s.refs > noRefs {
 		return nil
 	}
 	return s.stmt
@@ -151,7 +158,7 @@ func (c *stmtCache) evict(s *cachedStmt) *sql.Stmt {
 func (c *stmtCache) release(s *cachedStmt) {
 	c.mu.Lock()
 	s.refs--
-	idle := s.evicted && s.refs == 0
+	idle := s.evicted && s.refs == noRefs
 	c.mu.Unlock()
 	if idle {
 		closeStmts(s.stmt)
@@ -165,7 +172,7 @@ func (c *stmtCache) close() {
 	c.mu.Lock()
 	c.closed = true
 	var idle []*sql.Stmt
-	for len(c.byQuery) > 0 {
+	for len(c.byQuery) > emptyLen {
 		if s := c.evict(c.recent.next); s != nil {
 			idle = append(idle, s)
 		}

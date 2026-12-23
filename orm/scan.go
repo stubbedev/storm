@@ -11,6 +11,33 @@ import (
 	"reflect"
 	"strconv"
 	"time"
+
+	"github.com/stubbedev/storm/internal/sqltext"
+)
+
+const (
+	nullNumber  = 0
+	nullText    = ""
+	noNumber    = 0
+	falseNumber = 0
+	trueNumber  = 1
+	int64Bits   = 64
+
+	nanoFractionLayout      = ".999999999"
+	utcOffsetLayout         = "-07:00"
+	isoDateTimeSeparator    = "T"
+	zonedTimestampLayout    = sqltext.TimestampLayout + utcOffsetLayout
+	zonedISOTimestampLayout = time.DateOnly + isoDateTimeSeparator + time.TimeOnly + nanoFractionLayout + utcOffsetLayout
+	utcISOTimestampLayout   = time.DateOnly + isoDateTimeSeparator + time.TimeOnly + "Z"
+
+	errFmtOverflows   = "%d overflows %s"
+	errFmtScanValue   = "orm: cannot scan %v into %s: %w"
+	errFmtScanType    = "orm: cannot scan %T into %s"
+	errFmtNotNumber   = "%q is not a number"
+	errOverflowsInt64 = "overflows int64"
+	errNotInt64       = "not an int64"
+	errNotUint64      = "not a uint64"
+	errNegative       = "negative"
 )
 
 // nullable wraps a scan destination so that NULL becomes the field's zero
@@ -84,7 +111,7 @@ func scanPointer[T any](d **T, src any) error {
 func scanInt64(d *int64, src any) bool {
 	switch v := src.(type) {
 	case nil:
-		*d = 0
+		*d = nullNumber
 	case int64:
 		*d = v
 	case []byte:
@@ -98,7 +125,7 @@ func scanInt64(d *int64, src any) bool {
 }
 
 func parseInt64(d *int64, s string) bool {
-	n, err := strconv.ParseInt(s, 10, 64)
+	n, err := strconv.ParseInt(s, decimalBase, int64Bits)
 	if err != nil {
 		return false
 	}
@@ -118,7 +145,7 @@ func scanInt(d *int, src any) bool {
 func scanString(d *string, src any) bool {
 	switch v := src.(type) {
 	case nil:
-		*d = ""
+		*d = nullText
 	case string:
 		*d = v
 	case []byte:
@@ -136,7 +163,7 @@ func scanBool(d *bool, src any) bool {
 	case bool:
 		*d = v
 	case int64:
-		*d = v != 0
+		*d = v != falseNumber
 	case []byte:
 		return parseBool(d, string(v))
 	case string:
@@ -159,7 +186,7 @@ func parseBool(d *bool, s string) bool {
 func scanFloat64(d *float64, src any) bool {
 	switch v := src.(type) {
 	case nil:
-		*d = 0
+		*d = nullNumber
 	case float64:
 		*d = v
 	case int64:
@@ -175,7 +202,7 @@ func scanFloat64(d *float64, src any) bool {
 }
 
 func parseFloat64(d *float64, s string) bool {
-	f, err := strconv.ParseFloat(s, 64)
+	f, err := strconv.ParseFloat(s, floatBits)
 	if err != nil {
 		return false
 	}
@@ -207,7 +234,7 @@ func parseTime(d *time.Time, s string) bool {
 	return ok
 }
 
-var timeTextLayouts = []string{"2006-01-02 15:04:05.999999999-07:00", "2006-01-02T15:04:05.999999999-07:00", "2006-01-02 15:04:05", "2006-01-02T15:04:05Z", "2006-01-02"}
+var timeTextLayouts = []string{zonedTimestampLayout, zonedISOTimestampLayout, time.DateTime, utcISOTimestampLayout, time.DateOnly}
 
 func timeText(s string) (time.Time, bool) {
 	for _, layout := range timeTextLayouts {
@@ -276,7 +303,7 @@ func assign(dst reflect.Value, src any) error {
 			dst.SetBool(v)
 			return nil
 		case int64:
-			dst.SetBool(v != 0)
+			dst.SetBool(v != falseNumber)
 			return nil
 		case string:
 			b, err := strconv.ParseBool(v)
@@ -286,10 +313,10 @@ func assign(dst reflect.Value, src any) error {
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		if n, ok, err := intOf(src); ok {
 			if err == nil && dst.OverflowInt(n) {
-				err = fmt.Errorf("%d overflows %s", n, dst.Type())
+				err = fmt.Errorf(errFmtOverflows, n, dst.Type())
 			}
 			if err != nil {
-				return fmt.Errorf("orm: cannot scan %v into %s: %w", src, dst.Type(), err)
+				return fmt.Errorf(errFmtScanValue, src, dst.Type(), err)
 			}
 			dst.SetInt(n)
 			return nil
@@ -297,10 +324,10 @@ func assign(dst reflect.Value, src any) error {
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
 		if n, ok, err := uintOf(src); ok {
 			if err == nil && dst.OverflowUint(n) {
-				err = fmt.Errorf("%d overflows %s", n, dst.Type())
+				err = fmt.Errorf(errFmtOverflows, n, dst.Type())
 			}
 			if err != nil {
-				return fmt.Errorf("orm: cannot scan %v into %s: %w", src, dst.Type(), err)
+				return fmt.Errorf(errFmtScanValue, src, dst.Type(), err)
 			}
 			dst.SetUint(n)
 			return nil
@@ -308,7 +335,7 @@ func assign(dst reflect.Value, src any) error {
 	case reflect.Float32, reflect.Float64:
 		if f, ok, err := floatOf(src); ok {
 			if err != nil {
-				return fmt.Errorf("orm: cannot scan %v into %s: %w", src, dst.Type(), err)
+				return fmt.Errorf(errFmtScanValue, src, dst.Type(), err)
 			}
 			dst.SetFloat(f)
 			return nil
@@ -334,7 +361,7 @@ func assign(dst reflect.Value, src any) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("orm: cannot scan %T into %s", src, dst.Type())
+	return fmt.Errorf(errFmtScanType, src, dst.Type())
 }
 
 // intOf reads src as an exact integer; ok is false when src is not a
@@ -355,37 +382,37 @@ func intOf(src any) (int64, bool, error) {
 	case uint, uint8, uint16, uint32, uint64:
 		u, _, _ := uintOf(v)
 		if u > math.MaxInt64 {
-			return 0, true, errors.New("overflows int64")
+			return noNumber, true, errors.New(errOverflowsInt64)
 		}
 		return int64(u), true, nil
 	case float32:
 		return intOf(float64(v))
 	case float64:
 		if v != math.Trunc(v) || v < math.MinInt64 || v >= math.MaxInt64 {
-			return 0, true, errors.New("not an int64")
+			return noNumber, true, errors.New(errNotInt64)
 		}
 		return int64(v), true, nil
 	case bool:
 		if v {
-			return 1, true, nil
+			return trueNumber, true, nil
 		}
-		return 0, true, nil
+		return falseNumber, true, nil
 	case *big.Int:
 		if !v.IsInt64() {
-			return 0, true, errors.New("overflows int64")
+			return noNumber, true, errors.New(errOverflowsInt64)
 		}
 		return v.Int64(), true, nil
 	case string, json.Number:
 		r, err := exactNumber(fmt.Sprint(v))
 		if err != nil {
-			return 0, true, err
+			return noNumber, true, err
 		}
 		if !r.IsInt() || !r.Num().IsInt64() {
-			return 0, true, errors.New("not an int64")
+			return noNumber, true, errors.New(errNotInt64)
 		}
 		return r.Num().Int64(), true, nil
 	}
-	return 0, false, nil
+	return noNumber, false, nil
 }
 
 // uintOf is intOf for unsigned destinations; negatives are errors.
@@ -403,25 +430,25 @@ func uintOf(src any) (uint64, bool, error) {
 		return v, true, nil
 	case *big.Int:
 		if !v.IsUint64() {
-			return 0, true, errors.New("not a uint64")
+			return noNumber, true, errors.New(errNotUint64)
 		}
 		return v.Uint64(), true, nil
 	case string, json.Number:
 		r, err := exactNumber(fmt.Sprint(v))
 		if err != nil {
-			return 0, true, err
+			return noNumber, true, err
 		}
 		if !r.IsInt() || !r.Num().IsUint64() {
-			return 0, true, errors.New("not a uint64")
+			return noNumber, true, errors.New(errNotUint64)
 		}
 		return r.Num().Uint64(), true, nil
 	}
 	n, ok, err := intOf(src)
 	if !ok || err != nil {
-		return 0, ok, err
+		return noNumber, ok, err
 	}
-	if n < 0 {
-		return 0, true, errors.New("negative")
+	if n < falseNumber {
+		return noNumber, true, errors.New(errNegative)
 	}
 	return uint64(n), true, nil
 }
@@ -433,7 +460,7 @@ func floatOf(src any) (float64, bool, error) {
 	case float32:
 		return float64(v), true, nil
 	case string, json.Number:
-		f, err := strconv.ParseFloat(fmt.Sprint(v), 64)
+		f, err := strconv.ParseFloat(fmt.Sprint(v), floatBits)
 		return f, true, err
 	}
 	if n, ok, err := intOf(src); ok && err == nil {
@@ -442,13 +469,13 @@ func floatOf(src any) (float64, bool, error) {
 	if n, ok, err := uintOf(src); ok && err == nil {
 		return float64(n), true, nil
 	}
-	return 0, false, nil
+	return noNumber, false, nil
 }
 
 func exactNumber(s string) (*big.Rat, error) {
 	r, ok := new(big.Rat).SetString(s)
 	if !ok {
-		return nil, fmt.Errorf("%q is not a number", s)
+		return nil, fmt.Errorf(errFmtNotNumber, s)
 	}
 	return r, nil
 }

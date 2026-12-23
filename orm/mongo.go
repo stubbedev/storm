@@ -15,6 +15,199 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"go.mongodb.org/mongo-driver/v2/x/bsonx/bsoncore"
+
+	"github.com/stubbedev/storm/internal/engine"
+	"github.com/stubbedev/storm/internal/sqltext"
+)
+
+const (
+	mongoOpAnd         = "$and"
+	mongoOpAvg         = "$avg"
+	mongoOpCond        = "$cond"
+	mongoOpEq          = "$eq"
+	mongoOpGt          = "$gt"
+	mongoOpGte         = "$gte"
+	mongoOpIfNull      = "$ifNull"
+	mongoOpIn          = "$in"
+	mongoOpInc         = "$inc"
+	mongoOpJSONSchema  = "$jsonSchema"
+	mongoOpLt          = "$lt"
+	mongoOpLte         = "$lte"
+	mongoOpMax         = "$max"
+	mongoOpMin         = "$min"
+	mongoOpNe          = "$ne"
+	mongoOpNin         = "$nin"
+	mongoOpNot         = "$not"
+	mongoOpOptions     = "$options"
+	mongoOpOr          = "$or"
+	mongoOpRegex       = "$regex"
+	mongoOpRename      = "$rename"
+	mongoOpSet         = "$set"
+	mongoOpSetOnInsert = "$setOnInsert"
+	mongoOpSum         = "$sum"
+	mongoOpUnset       = "$unset"
+)
+
+const (
+	mongoStageAddFields    = "$addFields"
+	mongoStageGroup        = "$group"
+	mongoStageLimit        = "$limit"
+	mongoStageMatch        = "$match"
+	mongoStageProject      = "$project"
+	mongoStageSkip         = "$skip"
+	mongoStageSort         = "$sort"
+	mongoStageVectorSearch = "$vectorSearch"
+)
+
+const (
+	mongoAdminDB            = "admin"
+	mongoSystemPrefix       = "system."
+	mongoIDField            = "_id"
+	mongoIDIndex            = "_id_"
+	mongoShardRouter        = "isdbgrid"
+	mongoCmdHello           = "hello"
+	mongoCmdRename          = "renameCollection"
+	mongoCmdRenameTo        = "to"
+	mongoCmdCollMod         = "collMod"
+	mongoKeyName            = "name"
+	mongoKeyValidator       = "validator"
+	mongoKeyType            = "type"
+	mongoKeyPath            = "path"
+	mongoKeyNumDimensions   = "numDimensions"
+	mongoKeySimilarity      = "similarity"
+	mongoKeyFields          = "fields"
+	mongoKeyIndex           = "index"
+	mongoKeyQueryVector     = "queryVector"
+	mongoKeyNumCandidates   = "numCandidates"
+	mongoKeyLimit           = "limit"
+	mongoKeyFilter          = "filter"
+	mongoKeyDescription     = "description"
+	mongoKeyBSONType        = "bsonType"
+	mongoKeyMinimum         = "minimum"
+	mongoKeyEnum            = "enum"
+	mongoKeyProperties      = "properties"
+	mongoKeyRequired        = "required"
+	mongoKeyGroupValue      = "v"
+	mongoVectorFieldType    = "vector"
+	mongoFilterFieldType    = "filter"
+	mongoVectorSearchType   = "vectorSearch"
+	mongoTextIndex          = "text"
+	mongoEuclidean          = "euclidean"
+	mongoCosine             = "cosine"
+	mongoDotProduct         = "dotProduct"
+	mongoRegexDotAll        = "s"
+	mongoRegexDotAllFold    = "si"
+	mongoFieldRef           = "$"
+	mongoOperatorPrefix     = "$"
+	mongoNamespaceSeparator = "."
+	mongoPathSeparator      = "."
+	mongoIndexNameSeparator = "_"
+	hnswIndexSuffix         = "_hnsw"
+	mongoNullsKeyFormat     = "%s%d"
+	mongoUnsetValue         = ""
+	noReplicaSet            = ""
+	noName                  = ""
+	noPattern               = ""
+	nulByte                 = 0
+)
+
+const (
+	mongoBSONObject  = "object"
+	mongoBSONNull    = "null"
+	mongoBSONString  = "string"
+	mongoBSONInt     = "int"
+	mongoBSONLong    = "long"
+	mongoBSONDouble  = "double"
+	mongoBSONDecimal = "decimal"
+	mongoBSONBool    = "bool"
+	mongoBSONDate    = "date"
+	mongoBSONArray   = "array"
+)
+
+const (
+	mongoCommandOn           = 1
+	mongoAscending           = 1
+	mongoDescending          = -1
+	mongoInclude             = 1
+	mongoExclude             = 0
+	mongoIsNull              = 1
+	mongoNotNull             = 0
+	mongoUnsignedMinimum     = 0
+	mongoSearchNotEnabled    = 31082
+	mongoCandidatesPerResult = 20
+	mongoMinCandidates       = 100
+	mongoMaxCandidates       = 10000
+	singleDoc                = 1
+	singleSearchIndex        = 1
+	nullSlot                 = 1
+	vectorIndexPoll          = 250 * time.Millisecond
+)
+
+const (
+	regexStart   = "^"
+	regexEnd     = "$"
+	regexAnyRun  = ".*"
+	regexAnyChar = "."
+	likeAnyChar  = '_'
+)
+
+const (
+	reasonNoSearchEngine       = "vector search on this MongoDB deployment, which has no search engine (use Atlas or a local Atlas deployment)"
+	reasonSearchWithoutLimit   = "a vector search without a Limit (MongoDB searches for the k nearest)"
+	reasonOrderAfterSearch     = "ordering after a vector search on MongoDB"
+	reasonSearchOn             = "a vector search on "
+	reasonNoSearchIndex        = ", which has no vector search index (or the deployment no search engine)"
+	reasonMongoVectorSearch    = "vector search on MongoDB"
+	reasonLikeNonString        = "LIKE on a non-string"
+	errInsertWithoutWriteError = "the insert failed without a write error, so some documents may be stored"
+	errFmtMongoTopology        = "orm: mongo reading the deployment topology: %w"
+	errFmtMongoConnect         = "orm: connecting to mongodb: %w"
+	errFmtMongoSession         = "orm: mongo starting a session: %w"
+	errFmtMongoStartTx         = "orm: mongo starting a transaction: %w"
+	errFmtMongoAbortTx         = "orm: mongo aborting a transaction: %w"
+	errFmtMongoCommitTx        = "orm: mongo committing a transaction: %w"
+	errFmtMongoCollections     = "orm: mongo listing collections: %w"
+	errFmtMongoCreate          = "orm: mongo creating collection %s: %w"
+	errFmtMongoCreateVector    = "orm: mongo creating vector index %s: %w"
+	errFmtMongoVectorNotReady  = "orm: mongo vector index %s did not become queryable: %w"
+	errFmtMongoReadVector      = "orm: mongo reading vector index %s: %w"
+	errFmtMongoListSearch      = "orm: mongo listing search indexes of %s: %w"
+	errFmtMongoReadSearch      = "orm: mongo reading search indexes of %s: %w"
+	errFmtMongoSimilarity      = "orm: mongo vector index on %s.%s has an unknown similarity %q"
+	errFmtMongoDescribe        = "orm: mongo describing collection %s: %w"
+	errFmtMongoNoCollection    = "orm: mongo collection %s does not exist"
+	errFmtMongoReadValidator   = "orm: mongo reading the validator of %s: %w"
+	errFmtMongoListIndexes     = "orm: mongo listing indexes of %s: %w"
+	errFmtMongoReadIndexes     = "orm: mongo reading indexes of %s: %w"
+	errFmtMongoReadTextIndex   = "orm: mongo reading text index %s: %w"
+	errFmtMongoDrop            = "orm: mongo dropping collection %s: %w"
+	errFmtMongoRename          = "orm: mongo renaming collection %s to %s: %w"
+	errFmtMongoSetValidator    = "orm: mongo updating the validator of %s: %w"
+	errFmtMongoDropFields      = "orm: mongo dropping fields of %s: %w"
+	errFmtMongoRenameField     = "orm: mongo renaming field %s of %s: %w"
+	errFmtMongoCreateIndex     = "orm: mongo creating index %s on %s: %w"
+	errFmtMongoDropIndex       = "orm: mongo dropping index %s on %s: %w"
+	errFmtFieldNoKind          = "field %s has no kind in its description"
+	errFmtMongoFind            = "orm: mongo find on %s: %w"
+	errFmtMongoSearchField     = "orm: mongo vector search on %s.%s: the vector index is on %s"
+	errFmtMongoSearchMetric    = "orm: mongo vector search on %s.%s: the index measures %s, not the %s the order asks for"
+	errFmtMongoSearch          = "orm: mongo vector search on %s: %w"
+	errFmtMongoInsert          = "orm: mongo insert into %s: %w"
+	errFmtUndoInsert           = "undoing the %d documents stored before the failure: %w"
+	errFmtUpsertMatches        = "reading the documents the upsert matches: %w"
+	errFmtUndoUpsert           = "undoing the upsert: %w"
+	errFmtUndoUpsertInserted   = "undoing the %d documents the upsert inserted: %w"
+	errFmtUndoUpsertUpdated    = "restoring the %d documents the upsert updated: %w"
+	errFmtMongoUpsert          = "orm: mongo upsert into %s: %w"
+	errFmtDocNeedsKey          = "every document needs a key in %q"
+	errFmtMongoUpdate          = "orm: mongo update on %s: %w"
+	errFmtMongoDelete          = "orm: mongo delete on %s: %w"
+	errFmtMongoCount           = "orm: mongo count on %s: %w"
+	errFmtMongoUnknownAgg      = "orm: mongo aggregate on %s: unknown %s"
+	errFmtMongoAggregate       = "orm: mongo aggregate on %s: %w"
+	errFmtFinerThanMillis      = "%s is finer than the millisecond MongoDB stores; truncate it (t.Truncate(time.Millisecond)) or use Timestamps(3)"
+	errFmtNotFieldName         = "orm: %q is not a MongoDB field name"
+	errFmtOperatorFieldName    = "orm: %q is not a MongoDB field name: a $ part is an operator"
 )
 
 // MongoStore runs the typed builder against MongoDB. Collections are named
@@ -45,10 +238,10 @@ func (s *MongoStore) transactional(ctx context.Context) (bool, error) {
 		SetName string `bson:"setName"`
 		Msg     string `bson:"msg"`
 	}
-	if err := s.db.RunCommand(ctx, bson.D{{Key: "hello", Value: 1}}).Decode(&hello); err != nil {
-		return false, fmt.Errorf("orm: mongo reading the deployment topology: %w", err)
+	if err := s.db.RunCommand(ctx, bson.D{{Key: mongoCmdHello, Value: mongoCommandOn}}).Decode(&hello); err != nil {
+		return false, fmt.Errorf(errFmtMongoTopology, err)
 	}
-	s.topologySet, s.canTransact = true, hello.SetName != "" || hello.Msg == "isdbgrid"
+	s.topologySet, s.canTransact = true, hello.SetName != noReplicaSet || hello.Msg == mongoShardRouter
 	return s.canTransact, nil
 }
 
@@ -57,7 +250,7 @@ func (s *MongoStore) transactional(ctx context.Context) (bool, error) {
 // where the deployment has them, and otherwise as is with undo, which
 // reverts what a failed write managed to apply.
 func (s *MongoStore) allOrNothing(ctx context.Context, n int, write func(context.Context) error, undo func(context.Context, error) error) error {
-	if n < 2 || mongo.SessionFromContext(ctx) != nil {
+	if n <= singleDoc || mongo.SessionFromContext(ctx) != nil {
 		return write(ctx)
 	}
 	tx, err := s.transactional(ctx)
@@ -77,7 +270,7 @@ func (s *MongoStore) allOrNothing(ctx context.Context, n int, write func(context
 func OpenMongo(name, uri, database string) (*MongoStore, error) {
 	client, err := mongo.Connect(options.Client().ApplyURI(uri))
 	if err != nil {
-		return nil, fmt.Errorf("orm: connecting to mongodb: %w", err)
+		return nil, fmt.Errorf(errFmtMongoConnect, err)
 	}
 	s := &MongoStore{client: client, db: client.Database(database)}
 	AddDocStore(name, s)
@@ -89,7 +282,7 @@ func (s *MongoStore) Close(ctx context.Context) error { return s.client.Disconne
 
 func (s *MongoStore) coll(table string) *mongo.Collection { return s.db.Collection(table) }
 
-func (s *MongoStore) Engine() string { return "mongodb" }
+func (s *MongoStore) Engine() string { return engine.Mongo }
 
 // Transaction runs fn in a multi-document transaction, which MongoDB
 // offers on replica sets and sharded clusters; operations on fn's ctx join
@@ -97,11 +290,11 @@ func (s *MongoStore) Engine() string { return "mongodb" }
 func (s *MongoStore) Transaction(ctx context.Context, fn func(ctx context.Context) error) (err error) {
 	sess, err := s.client.StartSession()
 	if err != nil {
-		return fmt.Errorf("orm: mongo starting a session: %w", err)
+		return fmt.Errorf(errFmtMongoSession, err)
 	}
 	defer sess.EndSession(ctx)
 	if err := sess.StartTransaction(); err != nil {
-		return fmt.Errorf("orm: mongo starting a transaction: %w", err)
+		return fmt.Errorf(errFmtMongoStartTx, err)
 	}
 	defer func() {
 		if p := recover(); p != nil {
@@ -111,12 +304,12 @@ func (s *MongoStore) Transaction(ctx context.Context, fn func(ctx context.Contex
 	}()
 	if err := fn(mongo.NewSessionContext(ctx, sess)); err != nil {
 		if abortErr := sess.AbortTransaction(ctx); abortErr != nil {
-			return errors.Join(err, fmt.Errorf("orm: mongo aborting a transaction: %w", abortErr))
+			return errors.Join(err, fmt.Errorf(errFmtMongoAbortTx, abortErr))
 		}
 		return err
 	}
 	if err := sess.CommitTransaction(ctx); err != nil {
-		return fmt.Errorf("orm: mongo committing a transaction: %w", err)
+		return fmt.Errorf(errFmtMongoCommitTx, err)
 	}
 	return nil
 }
@@ -124,9 +317,9 @@ func (s *MongoStore) Transaction(ctx context.Context, fn func(ctx context.Contex
 func (s *MongoStore) Collections(ctx context.Context) ([]string, error) {
 	names, err := s.db.ListCollectionNames(ctx, bson.D{})
 	if err != nil {
-		return nil, fmt.Errorf("orm: mongo listing collections: %w", err)
+		return nil, fmt.Errorf(errFmtMongoCollections, err)
 	}
-	names = slices.DeleteFunc(names, func(n string) bool { return strings.HasPrefix(n, "system.") })
+	names = slices.DeleteFunc(names, func(n string) bool { return strings.HasPrefix(n, mongoSystemPrefix) })
 	slices.Sort(names)
 	return names, nil
 }
@@ -138,11 +331,11 @@ func (s *MongoStore) Collections(ctx context.Context) ([]string, error) {
 // collection is dropped again and the vector refused.
 func (s *MongoStore) CreateCollection(ctx context.Context, c Collection) error {
 	opts := options.CreateCollection()
-	if len(c.Fields) > 0 {
+	if len(c.Fields) > emptyLen {
 		opts.SetValidator(mongoValidator(c.Fields))
 	}
 	if err := s.db.CreateCollection(ctx, c.Name, opts); err != nil {
-		return fmt.Errorf("orm: mongo creating collection %s: %w", c.Name, err)
+		return fmt.Errorf(errFmtMongoCreate, c.Name, err)
 	}
 	for _, idx := range c.Indexes {
 		if err := s.CreateIndex(ctx, c.Name, idx); err != nil {
@@ -159,11 +352,13 @@ func (s *MongoStore) CreateCollection(ctx context.Context, c Collection) error {
 }
 
 // mongoSimilarities are the search index similarities of the metrics.
-var mongoSimilarities = map[VectorMetric]string{L2: "euclidean", Cosine: "cosine", InnerProduct: "dotProduct"}
+var mongoSimilarities = map[VectorMetric]string{L2: mongoEuclidean, Cosine: mongoCosine, InnerProduct: mongoDotProduct}
 
 // mongoVectorIndex names a collection's vector search index, as the
 // schema package names an HNSW index.
-func mongoVectorIndex(collection, field string) string { return collection + "_" + field + "_hnsw" }
+func mongoVectorIndex(collection, field string) string {
+	return collection + mongoIndexNameSeparator + field + hnswIndexSuffix
+}
 
 // vectorIndexWait bounds how long a migration waits for a new vector
 // search index to become queryable.
@@ -173,8 +368,8 @@ const vectorIndexWait = 2 * time.Minute
 // refusal naming what is missing.
 func searchUnsupported(err error) error {
 	var ce mongo.CommandError
-	if errors.As(err, &ce) && ce.Code == 31082 {
-		return &ErrNotTranslatable{Reason: "vector search on this MongoDB deployment, which has no search engine (use Atlas or a local Atlas deployment)"}
+	if errors.As(err, &ce) && ce.Code == mongoSearchNotEnabled {
+		return &ErrNotTranslatable{Reason: reasonNoSearchEngine}
 	}
 	return err
 }
@@ -185,25 +380,25 @@ func searchUnsupported(err error) error {
 func (s *MongoStore) createVectorIndex(ctx context.Context, c Collection) error {
 	v := c.Vector
 	fields := bson.A{bson.D{
-		{Key: "type", Value: "vector"},
-		{Key: "path", Value: v.Field},
-		{Key: "numDimensions", Value: v.Size},
-		{Key: "similarity", Value: mongoSimilarities[v.Metric]},
+		{Key: mongoKeyType, Value: mongoVectorFieldType},
+		{Key: mongoKeyPath, Value: v.Field},
+		{Key: mongoKeyNumDimensions, Value: v.Size},
+		{Key: mongoKeySimilarity, Value: mongoSimilarities[v.Metric]},
 	}}
-	fields = append(fields, bson.D{{Key: "type", Value: "filter"}, {Key: "path", Value: "_id"}})
+	fields = append(fields, bson.D{{Key: mongoKeyType, Value: mongoFilterFieldType}, {Key: mongoKeyPath, Value: mongoIDField}})
 	for _, f := range c.Fields {
 		switch f.Kind {
 		case KindString, KindInt, KindFloat, KindBool, KindTime:
-			fields = append(fields, bson.D{{Key: "type", Value: "filter"}, {Key: "path", Value: f.Name}})
+			fields = append(fields, bson.D{{Key: mongoKeyType, Value: mongoFilterFieldType}, {Key: mongoKeyPath, Value: f.Name}})
 		}
 	}
 	name := mongoVectorIndex(c.Name, v.Field)
 	_, err := s.coll(c.Name).SearchIndexes().CreateOne(ctx, mongo.SearchIndexModel{
-		Definition: bson.D{{Key: "fields", Value: fields}},
-		Options:    options.SearchIndexes().SetName(name).SetType("vectorSearch"),
+		Definition: bson.D{{Key: mongoKeyFields, Value: fields}},
+		Options:    options.SearchIndexes().SetName(name).SetType(mongoVectorSearchType),
 	})
 	if err != nil {
-		return fmt.Errorf("orm: mongo creating vector index %s: %w", name, searchUnsupported(err))
+		return fmt.Errorf(errFmtMongoCreateVector, name, searchUnsupported(err))
 	}
 	ctx, cancel := context.WithTimeout(ctx, vectorIndexWait)
 	defer cancel()
@@ -214,8 +409,8 @@ func (s *MongoStore) createVectorIndex(ctx context.Context, c Collection) error 
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("orm: mongo vector index %s did not become queryable: %w", name, ctx.Err())
-		case <-time.After(250 * time.Millisecond):
+			return fmt.Errorf(errFmtMongoVectorNotReady, name, ctx.Err())
+		case <-time.After(vectorIndexPoll):
 		}
 	}
 }
@@ -223,15 +418,15 @@ func (s *MongoStore) createVectorIndex(ctx context.Context, c Collection) error 
 func (s *MongoStore) vectorIndexReady(ctx context.Context, collection, name string) (bool, error) {
 	cur, err := s.coll(collection).SearchIndexes().List(ctx, options.SearchIndexes().SetName(name))
 	if err != nil {
-		return false, fmt.Errorf("orm: mongo reading vector index %s: %w", name, searchUnsupported(err))
+		return false, fmt.Errorf(errFmtMongoReadVector, name, searchUnsupported(err))
 	}
 	var specs []struct {
 		Queryable bool `bson:"queryable"`
 	}
 	if err := cur.All(ctx, &specs); err != nil {
-		return false, fmt.Errorf("orm: mongo reading vector index %s: %w", name, err)
+		return false, fmt.Errorf(errFmtMongoReadVector, name, err)
 	}
-	return len(specs) == 1 && specs[0].Queryable, nil
+	return len(specs) == singleSearchIndex && specs[firstIndex].Queryable, nil
 }
 
 // vectorOf reads collection's vector from its vector search index; nil
@@ -242,7 +437,7 @@ func (s *MongoStore) vectorOf(ctx context.Context, collection string) (*DocVecto
 		if IsNotTranslatable(searchUnsupported(err)) {
 			return nil, nil
 		}
-		return nil, fmt.Errorf("orm: mongo listing search indexes of %s: %w", collection, err)
+		return nil, fmt.Errorf(errFmtMongoListSearch, collection, err)
 	}
 	var specs []struct {
 		Type             string `bson:"type"`
@@ -256,14 +451,14 @@ func (s *MongoStore) vectorOf(ctx context.Context, collection string) (*DocVecto
 		} `bson:"latestDefinition"`
 	}
 	if err := cur.All(ctx, &specs); err != nil {
-		return nil, fmt.Errorf("orm: mongo reading search indexes of %s: %w", collection, err)
+		return nil, fmt.Errorf(errFmtMongoReadSearch, collection, err)
 	}
 	for _, spec := range specs {
-		if spec.Type != "vectorSearch" {
+		if spec.Type != mongoVectorSearchType {
 			continue
 		}
 		for _, f := range spec.LatestDefinition.Fields {
-			if f.Type != "vector" {
+			if f.Type != mongoVectorFieldType {
 				continue
 			}
 			for m, sim := range mongoSimilarities {
@@ -271,27 +466,27 @@ func (s *MongoStore) vectorOf(ctx context.Context, collection string) (*DocVecto
 					return &DocVector{Field: f.Path, Size: f.NumDimensions, Metric: m}, nil
 				}
 			}
-			return nil, fmt.Errorf("orm: mongo vector index on %s.%s has an unknown similarity %q", collection, f.Path, f.Similarity)
+			return nil, fmt.Errorf(errFmtMongoSimilarity, collection, f.Path, f.Similarity)
 		}
 	}
 	return nil, nil
 }
 
 func (s *MongoStore) DescribeCollection(ctx context.Context, name string) (Collection, error) {
-	specs, err := s.db.ListCollectionSpecifications(ctx, bson.D{{Key: "name", Value: name}})
+	specs, err := s.db.ListCollectionSpecifications(ctx, bson.D{{Key: mongoKeyName, Value: name}})
 	if err != nil {
-		return Collection{}, fmt.Errorf("orm: mongo describing collection %s: %w", name, err)
+		return Collection{}, fmt.Errorf(errFmtMongoDescribe, name, err)
 	}
-	if len(specs) == 0 {
-		return Collection{}, fmt.Errorf("orm: mongo collection %s does not exist", name)
+	if len(specs) == emptyLen {
+		return Collection{}, fmt.Errorf(errFmtMongoNoCollection, name)
 	}
 	c := Collection{Name: name}
-	if c.Fields, err = mongoFields(specs[0].Options); err != nil {
-		return Collection{}, fmt.Errorf("orm: mongo reading the validator of %s: %w", name, err)
+	if c.Fields, err = mongoFields(specs[firstIndex].Options); err != nil {
+		return Collection{}, fmt.Errorf(errFmtMongoReadValidator, name, err)
 	}
 	cur, err := s.coll(name).Indexes().List(ctx)
 	if err != nil {
-		return Collection{}, fmt.Errorf("orm: mongo listing indexes of %s: %w", name, err)
+		return Collection{}, fmt.Errorf(errFmtMongoListIndexes, name, err)
 	}
 	var specsOut []struct {
 		Name    string   `bson:"name"`
@@ -300,7 +495,7 @@ func (s *MongoStore) DescribeCollection(ctx context.Context, name string) (Colle
 		Weights bson.Raw `bson:"weights"`
 	}
 	if err := cur.All(ctx, &specsOut); err != nil {
-		return Collection{}, fmt.Errorf("orm: mongo reading indexes of %s: %w", name, err)
+		return Collection{}, fmt.Errorf(errFmtMongoReadIndexes, name, err)
 	}
 	kinds := map[string]DocField{}
 	for _, f := range c.Fields {
@@ -313,7 +508,7 @@ func (s *MongoStore) DescribeCollection(ctx context.Context, name string) (Colle
 		return DocField{Name: n}
 	}
 	for _, spec := range specsOut {
-		if spec.Name == "_id_" {
+		if spec.Name == mongoIDIndex {
 			continue
 		}
 		idx := DocIndex{Name: spec.Name, Unique: spec.Unique}
@@ -321,7 +516,7 @@ func (s *MongoStore) DescribeCollection(ctx context.Context, name string) (Colle
 			idx.Text = true
 			elems, err := spec.Weights.Elements()
 			if err != nil {
-				return Collection{}, fmt.Errorf("orm: mongo reading text index %s: %w", spec.Name, err)
+				return Collection{}, fmt.Errorf(errFmtMongoReadTextIndex, spec.Name, err)
 			}
 			for _, e := range elems {
 				idx.Fields = append(idx.Fields, field(e.Key()))
@@ -342,19 +537,19 @@ func (s *MongoStore) DescribeCollection(ctx context.Context, name string) (Colle
 // DropCollection removes a collection; a missing one is not an error.
 func (s *MongoStore) DropCollection(ctx context.Context, table string) error {
 	if err := s.coll(table).Drop(ctx); err != nil {
-		return fmt.Errorf("orm: mongo dropping collection %s: %w", table, err)
+		return fmt.Errorf(errFmtMongoDrop, table, err)
 	}
 	return nil
 }
 
 func (s *MongoStore) RenameCollection(ctx context.Context, from, to string) error {
 	db := s.db.Name()
-	err := s.client.Database("admin").RunCommand(ctx, bson.D{
-		{Key: "renameCollection", Value: db + "." + from},
-		{Key: "to", Value: db + "." + to},
+	err := s.client.Database(mongoAdminDB).RunCommand(ctx, bson.D{
+		{Key: mongoCmdRename, Value: db + mongoNamespaceSeparator + from},
+		{Key: mongoCmdRenameTo, Value: db + mongoNamespaceSeparator + to},
 	}).Err()
 	if err != nil {
-		return fmt.Errorf("orm: mongo renaming collection %s to %s: %w", from, to, err)
+		return fmt.Errorf(errFmtMongoRename, from, to, err)
 	}
 	return nil
 }
@@ -362,12 +557,12 @@ func (s *MongoStore) RenameCollection(ctx context.Context, from, to string) erro
 // SetFields replaces the collection's validator with one for fields.
 func (s *MongoStore) SetFields(ctx context.Context, collection string, fields []DocField) error {
 	validator := any(bson.D{})
-	if len(fields) > 0 {
+	if len(fields) > emptyLen {
 		validator = mongoValidator(fields)
 	}
-	err := s.db.RunCommand(ctx, bson.D{{Key: "collMod", Value: collection}, {Key: "validator", Value: validator}}).Err()
+	err := s.db.RunCommand(ctx, bson.D{{Key: mongoCmdCollMod, Value: collection}, {Key: mongoKeyValidator, Value: validator}}).Err()
 	if err != nil {
-		return fmt.Errorf("orm: mongo updating the validator of %s: %w", collection, err)
+		return fmt.Errorf(errFmtMongoSetValidator, collection, err)
 	}
 	return nil
 }
@@ -379,18 +574,18 @@ var bypassValidation = options.UpdateMany().SetBypassDocumentValidation(true)
 func (s *MongoStore) DropFields(ctx context.Context, collection string, fields []string) error {
 	unset := make(bson.D, len(fields))
 	for i, f := range fields {
-		unset[i] = bson.E{Key: f, Value: ""}
+		unset[i] = bson.E{Key: f, Value: mongoUnsetValue}
 	}
-	if _, err := s.coll(collection).UpdateMany(ctx, bson.D{}, bson.D{{Key: "$unset", Value: unset}}, bypassValidation); err != nil {
-		return fmt.Errorf("orm: mongo dropping fields of %s: %w", collection, err)
+	if _, err := s.coll(collection).UpdateMany(ctx, bson.D{}, bson.D{{Key: mongoOpUnset, Value: unset}}, bypassValidation); err != nil {
+		return fmt.Errorf(errFmtMongoDropFields, collection, err)
 	}
 	return nil
 }
 
 func (s *MongoStore) RenameField(ctx context.Context, collection, from, to string) error {
-	_, err := s.coll(collection).UpdateMany(ctx, bson.D{}, bson.D{{Key: "$rename", Value: bson.D{{Key: from, Value: to}}}}, bypassValidation)
+	_, err := s.coll(collection).UpdateMany(ctx, bson.D{}, bson.D{{Key: mongoOpRename, Value: bson.D{{Key: from, Value: to}}}}, bypassValidation)
 	if err != nil {
-		return fmt.Errorf("orm: mongo renaming field %s of %s: %w", from, collection, err)
+		return fmt.Errorf(errFmtMongoRenameField, from, collection, err)
 	}
 	return nil
 }
@@ -398,21 +593,21 @@ func (s *MongoStore) RenameField(ctx context.Context, collection, from, to strin
 func (s *MongoStore) CreateIndex(ctx context.Context, collection string, idx DocIndex) error {
 	keys := make(bson.D, len(idx.Fields))
 	for i, f := range idx.Fields {
-		keys[i] = bson.E{Key: f.Name, Value: map[bool]any{false: 1, true: "text"}[idx.Text]}
+		keys[i] = bson.E{Key: f.Name, Value: map[bool]any{false: mongoAscending, true: mongoTextIndex}[idx.Text]}
 	}
 	_, err := s.coll(collection).Indexes().CreateOne(ctx, mongo.IndexModel{
 		Keys:    keys,
 		Options: options.Index().SetName(idx.Name).SetUnique(idx.Unique),
 	})
 	if err != nil {
-		return fmt.Errorf("orm: mongo creating index %s on %s: %w", idx.Name, collection, err)
+		return fmt.Errorf(errFmtMongoCreateIndex, idx.Name, collection, err)
 	}
 	return nil
 }
 
 func (s *MongoStore) DropIndex(ctx context.Context, collection string, idx DocIndex) error {
 	if err := s.coll(collection).Indexes().DropOne(ctx, idx.Name); err != nil {
-		return fmt.Errorf("orm: mongo dropping index %s on %s: %w", idx.Name, collection, err)
+		return fmt.Errorf(errFmtMongoDropIndex, idx.Name, collection, err)
 	}
 	return nil
 }
@@ -422,39 +617,39 @@ func (s *MongoStore) DropIndex(ctx context.Context, collection string, idx DocIn
 // non-nullable ones must be present. The kind is kept as the description,
 // so DescribeCollection reads it back.
 func mongoValidator(fields []DocField) bson.D {
-	props := make(bson.D, 0, len(fields))
+	props := make(bson.D, emptyLen, len(fields))
 	required := bson.A{}
 	for _, f := range fields {
-		prop := bson.D{{Key: "description", Value: f.Kind.String()}}
+		prop := bson.D{{Key: mongoKeyDescription, Value: f.Kind.String()}}
 		if types := mongoTypes(f.Kind); types != nil {
 			if f.Nullable {
-				types = append(types, "null")
+				types = append(types, mongoBSONNull)
 			}
-			prop = append(prop, bson.E{Key: "bsonType", Value: types})
+			prop = append(prop, bson.E{Key: mongoKeyBSONType, Value: types})
 		}
 		if f.Unsigned {
-			prop = append(prop, bson.E{Key: "minimum", Value: 0})
+			prop = append(prop, bson.E{Key: mongoKeyMinimum, Value: mongoUnsignedMinimum})
 		}
-		if len(f.Allowed) > 0 {
-			allowed := make(bson.A, 0, len(f.Allowed)+1)
+		if len(f.Allowed) > emptyLen {
+			allowed := make(bson.A, emptyLen, len(f.Allowed)+nullSlot)
 			for _, v := range f.Allowed {
 				allowed = append(allowed, v)
 			}
 			if f.Nullable {
 				allowed = append(allowed, nil)
 			}
-			prop = append(prop, bson.E{Key: "enum", Value: allowed})
+			prop = append(prop, bson.E{Key: mongoKeyEnum, Value: allowed})
 		}
 		props = append(props, bson.E{Key: f.Name, Value: prop})
 		if !f.Nullable {
 			required = append(required, f.Name)
 		}
 	}
-	js := bson.D{{Key: "bsonType", Value: "object"}, {Key: "properties", Value: props}}
-	if len(required) > 0 {
-		js = append(js, bson.E{Key: "required", Value: required})
+	js := bson.D{{Key: mongoKeyBSONType, Value: mongoBSONObject}, {Key: mongoKeyProperties, Value: props}}
+	if len(required) > emptyLen {
+		js = append(js, bson.E{Key: mongoKeyRequired, Value: required})
 	}
-	return bson.D{{Key: "$jsonSchema", Value: js}}
+	return bson.D{{Key: mongoOpJSONSchema, Value: js}}
 }
 
 // mongoTypes are the BSON types the ORM stores a kind as: JSON casts and
@@ -463,19 +658,19 @@ func mongoValidator(fields []DocField) bson.D {
 func mongoTypes(k FieldKind) bson.A {
 	switch k {
 	case KindString:
-		return bson.A{"string"}
+		return bson.A{mongoBSONString}
 	case KindInt:
-		return bson.A{"int", "long"}
+		return bson.A{mongoBSONInt, mongoBSONLong}
 	case KindFloat:
-		return bson.A{"double", "int", "long", "decimal"}
+		return bson.A{mongoBSONDouble, mongoBSONInt, mongoBSONLong, mongoBSONDecimal}
 	case KindBool:
-		return bson.A{"bool"}
+		return bson.A{mongoBSONBool}
 	case KindTime:
-		return bson.A{"date"}
+		return bson.A{mongoBSONDate}
 	case KindJSON:
-		return bson.A{"string", "object", "array"}
+		return bson.A{mongoBSONString, mongoBSONObject, mongoBSONArray}
 	case KindVector:
-		return bson.A{"array"}
+		return bson.A{mongoBSONArray}
 	}
 	return nil
 }
@@ -486,7 +681,7 @@ func mongoFields(opts bson.Raw) ([]DocField, error) {
 	if opts == nil {
 		return nil, nil
 	}
-	js, err := opts.LookupErr("validator", "$jsonSchema")
+	js, err := opts.LookupErr(mongoKeyValidator, mongoOpJSONSchema)
 	if errors.Is(err, bsoncore.ErrElementNotFound) {
 		return nil, nil
 	}
@@ -516,7 +711,7 @@ func mongoFields(opts bson.Raw) ([]DocField, error) {
 		}
 		kind, ok := ParseFieldKind(prop.Description)
 		if !ok {
-			return nil, fmt.Errorf("field %s has no kind in its description", e.Key())
+			return nil, fmt.Errorf(errFmtFieldNoKind, e.Key())
 		}
 		f := DocField{Name: e.Key(), Kind: kind, Nullable: !slices.Contains(schema.Required, e.Key()), Unsigned: prop.Minimum != nil}
 		for _, v := range prop.Enum {
@@ -545,63 +740,63 @@ func (s *MongoStore) FindDocs(ctx context.Context, p Plan) ([]map[string]any, er
 	for i, o := range p.Orders {
 		field := mongoField(o.Column, p.Key)
 		if o.Nulls != NullsDefault {
-			key := fmt.Sprintf("%s%d", mongoNullsKey, i)
-			nullKeys = append(nullKeys, bson.E{Key: key, Value: bson.D{{Key: "$cond", Value: bson.A{
-				bson.D{{Key: "$eq", Value: bson.A{bson.D{{Key: "$ifNull", Value: bson.A{"$" + field, nil}}}, nil}}}, 1, 0,
+			key := fmt.Sprintf(mongoNullsKeyFormat, mongoNullsKey, i)
+			nullKeys = append(nullKeys, bson.E{Key: key, Value: bson.D{{Key: mongoOpCond, Value: bson.A{
+				bson.D{{Key: mongoOpEq, Value: bson.A{bson.D{{Key: mongoOpIfNull, Value: bson.A{mongoFieldRef + field, nil}}}, nil}}}, mongoIsNull, mongoNotNull,
 			}}}})
-			sort = append(sort, bson.E{Key: key, Value: map[Nulls]int{NullsLast: 1, NullsFirst: -1}[o.Nulls]})
+			sort = append(sort, bson.E{Key: key, Value: map[Nulls]int{NullsLast: mongoAscending, NullsFirst: mongoDescending}[o.Nulls]})
 		}
-		sort = append(sort, bson.E{Key: field, Value: map[bool]int{false: 1, true: -1}[o.Desc]})
+		sort = append(sort, bson.E{Key: field, Value: map[bool]int{false: mongoAscending, true: mongoDescending}[o.Desc]})
 	}
 	var cursor *mongo.Cursor
-	if len(nullKeys) > 0 {
-		pipeline := mongo.Pipeline{{{Key: "$match", Value: filter}}, {{Key: "$addFields", Value: nullKeys}}, {{Key: "$sort", Value: sort}}}
-		if p.Offset > 0 {
-			pipeline = append(pipeline, bson.D{{Key: "$skip", Value: int64(p.Offset)}})
+	if len(nullKeys) > emptyLen {
+		pipeline := mongo.Pipeline{{{Key: mongoStageMatch, Value: filter}}, {{Key: mongoStageAddFields, Value: nullKeys}}, {{Key: mongoStageSort, Value: sort}}}
+		if p.Offset > noOffset {
+			pipeline = append(pipeline, bson.D{{Key: mongoStageSkip, Value: int64(p.Offset)}})
 		}
-		if p.Limit > 0 {
-			pipeline = append(pipeline, bson.D{{Key: "$limit", Value: int64(p.Limit)}})
+		if p.Limit > noLimit {
+			pipeline = append(pipeline, bson.D{{Key: mongoStageLimit, Value: int64(p.Limit)}})
 		}
 		project := bson.D{}
 		for _, c := range p.Columns {
-			project = append(project, bson.E{Key: c, Value: 1})
+			project = append(project, bson.E{Key: c, Value: mongoInclude})
 		}
-		if len(project) == 0 {
+		if len(project) == emptyLen {
 			for _, k := range nullKeys {
-				project = append(project, bson.E{Key: k.Key, Value: 0})
+				project = append(project, bson.E{Key: k.Key, Value: mongoExclude})
 			}
 		}
-		pipeline = append(pipeline, bson.D{{Key: "$project", Value: project}})
+		pipeline = append(pipeline, bson.D{{Key: mongoStageProject, Value: project}})
 		cursor, err = s.coll(p.Table).Aggregate(ctx, pipeline)
 	} else {
 		opts := options.Find()
-		if p.Limit > 0 {
+		if p.Limit > noLimit {
 			opts.SetLimit(int64(p.Limit))
 		}
-		if p.Offset > 0 {
+		if p.Offset > noOffset {
 			opts.SetSkip(int64(p.Offset))
 		}
-		if len(sort) > 0 {
+		if len(sort) > emptyLen {
 			opts.SetSort(sort)
 		}
-		if len(p.Columns) > 0 {
+		if len(p.Columns) > emptyLen {
 			proj := bson.D{}
 			for _, c := range p.Columns {
-				proj = append(proj, bson.E{Key: c, Value: 1})
+				proj = append(proj, bson.E{Key: c, Value: mongoInclude})
 			}
 			opts.SetProjection(proj)
 		}
 		cursor, err = s.coll(p.Table).Find(ctx, filter, opts)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("orm: mongo find on %s: %w", p.Table, err)
+		return nil, fmt.Errorf(errFmtMongoFind, p.Table, err)
 	}
 	var docs []map[string]any
 	if err := cursor.All(ctx, &docs); err != nil {
-		return nil, fmt.Errorf("orm: mongo find on %s: %w", p.Table, err)
+		return nil, fmt.Errorf(errFmtMongoFind, p.Table, err)
 	}
 	for _, doc := range docs {
-		delete(doc, "_id")
+		delete(doc, mongoIDField)
 		for k, v := range doc {
 			doc[k] = fromBSON(v)
 		}
@@ -616,54 +811,54 @@ func (s *MongoStore) FindDocs(ctx context.Context, p Plan) ([]map[string]any, er
 func (s *MongoStore) vectorSearch(ctx context.Context, p Plan, filter bson.D) ([]map[string]any, error) {
 	v := p.Vector
 	switch {
-	case p.Limit == 0:
-		return nil, &ErrNotTranslatable{Reason: "a vector search without a Limit (MongoDB searches for the k nearest)"}
-	case len(p.Orders) > 0:
-		return nil, &ErrNotTranslatable{Reason: "ordering after a vector search on MongoDB"}
+	case p.Limit == noLimit:
+		return nil, &ErrNotTranslatable{Reason: reasonSearchWithoutLimit}
+	case len(p.Orders) > emptyLen:
+		return nil, &ErrNotTranslatable{Reason: reasonOrderAfterSearch}
 	}
 	have, err := s.vectorOf(ctx, p.Table)
 	switch {
 	case err != nil:
 		return nil, err
 	case have == nil:
-		return nil, &ErrNotTranslatable{Reason: "a vector search on " + p.Table + ", which has no vector search index (or the deployment no search engine)"}
+		return nil, &ErrNotTranslatable{Reason: reasonSearchOn + p.Table + reasonNoSearchIndex}
 	case have.Field != v.Column:
-		return nil, fmt.Errorf("orm: mongo vector search on %s.%s: the vector index is on %s", p.Table, v.Column, have.Field)
+		return nil, fmt.Errorf(errFmtMongoSearchField, p.Table, v.Column, have.Field)
 	case have.Metric != v.Metric:
-		return nil, fmt.Errorf("orm: mongo vector search on %s.%s: the index measures %s, not the %s the order asks for", p.Table, v.Column, mongoSimilarities[have.Metric], mongoSimilarities[v.Metric])
+		return nil, fmt.Errorf(errFmtMongoSearchMetric, p.Table, v.Column, mongoSimilarities[have.Metric], mongoSimilarities[v.Metric])
 	}
 	k := p.Offset + p.Limit
 	search := bson.D{
-		{Key: "index", Value: mongoVectorIndex(p.Table, v.Column)},
-		{Key: "path", Value: v.Column},
-		{Key: "queryVector", Value: v.Floats},
-		{Key: "numCandidates", Value: min(max(k*20, 100), 10000)},
-		{Key: "limit", Value: k},
+		{Key: mongoKeyIndex, Value: mongoVectorIndex(p.Table, v.Column)},
+		{Key: mongoKeyPath, Value: v.Column},
+		{Key: mongoKeyQueryVector, Value: v.Floats},
+		{Key: mongoKeyNumCandidates, Value: min(max(k*mongoCandidatesPerResult, mongoMinCandidates), mongoMaxCandidates)},
+		{Key: mongoKeyLimit, Value: k},
 	}
-	if len(filter) > 0 {
-		search = append(search, bson.E{Key: "filter", Value: filter})
+	if len(filter) > emptyLen {
+		search = append(search, bson.E{Key: mongoKeyFilter, Value: filter})
 	}
-	pipeline := mongo.Pipeline{{{Key: "$vectorSearch", Value: search}}}
-	if p.Offset > 0 {
-		pipeline = append(pipeline, bson.D{{Key: "$skip", Value: int64(p.Offset)}})
+	pipeline := mongo.Pipeline{{{Key: mongoStageVectorSearch, Value: search}}}
+	if p.Offset > noOffset {
+		pipeline = append(pipeline, bson.D{{Key: mongoStageSkip, Value: int64(p.Offset)}})
 	}
-	if len(p.Columns) > 0 {
+	if len(p.Columns) > emptyLen {
 		project := bson.D{}
 		for _, c := range p.Columns {
-			project = append(project, bson.E{Key: c, Value: 1})
+			project = append(project, bson.E{Key: c, Value: mongoInclude})
 		}
-		pipeline = append(pipeline, bson.D{{Key: "$project", Value: project}})
+		pipeline = append(pipeline, bson.D{{Key: mongoStageProject, Value: project}})
 	}
 	cursor, err := s.coll(p.Table).Aggregate(ctx, pipeline)
 	if err != nil {
-		return nil, fmt.Errorf("orm: mongo vector search on %s: %w", p.Table, searchUnsupported(err))
+		return nil, fmt.Errorf(errFmtMongoSearch, p.Table, searchUnsupported(err))
 	}
 	var docs []map[string]any
 	if err := cursor.All(ctx, &docs); err != nil {
-		return nil, fmt.Errorf("orm: mongo vector search on %s: %w", p.Table, err)
+		return nil, fmt.Errorf(errFmtMongoSearch, p.Table, err)
 	}
 	for _, doc := range docs {
-		delete(doc, "_id")
+		delete(doc, mongoIDField)
 		for k, v := range doc {
 			doc[k] = fromBSON(v)
 		}
@@ -706,7 +901,7 @@ func fromBSON(v any) any {
 // InsertDocs stores each document under _id = its key, so MongoDB's own
 // unique _id index rejects a taken key.
 func (s *MongoStore) InsertDocs(ctx context.Context, table, key string, docs []map[string]any) error {
-	if len(docs) == 0 {
+	if len(docs) == emptyLen {
 		return nil
 	}
 	elems := make([]any, len(docs))
@@ -714,9 +909,9 @@ func (s *MongoStore) InsertDocs(ctx context.Context, table, key string, docs []m
 	for i, doc := range docs {
 		d, err := mongoKeyed(doc, key)
 		if err != nil {
-			return fmt.Errorf("orm: mongo insert into %s: %w", table, err)
+			return fmt.Errorf(errFmtMongoInsert, table, err)
 		}
-		elems[i], ids[i] = d, d[0].Value
+		elems[i], ids[i] = d, d[firstIndex].Value
 	}
 	coll := s.coll(table)
 	err := s.allOrNothing(ctx, len(elems), func(ctx context.Context) error {
@@ -729,7 +924,7 @@ func (s *MongoStore) InsertDocs(ctx context.Context, table, key string, docs []m
 	case mongo.IsDuplicateKeyError(err):
 		return &DuplicateKeyError{Table: table, Key: key, Err: err}
 	}
-	return fmt.Errorf("orm: mongo insert into %s: %w", table, err)
+	return fmt.Errorf(errFmtMongoInsert, table, err)
 }
 
 // undoInserted deletes the documents (by their _id values, ids) an
@@ -737,28 +932,28 @@ func (s *MongoStore) InsertDocs(ctx context.Context, table, key string, docs []m
 // write error what was stored is unknown, which it reports instead.
 func undoInserted(ctx context.Context, coll *mongo.Collection, ids bson.A, err error) error {
 	bulk, ok := errors.AsType[mongo.BulkWriteException](err)
-	if !ok || len(bulk.WriteErrors) == 0 {
-		return errors.New("the insert failed without a write error, so some documents may be stored")
+	if !ok || len(bulk.WriteErrors) == emptyLen {
+		return errors.New(errInsertWithoutWriteError)
 	}
 	stored := ids[:slices.MinFunc(bulk.WriteErrors, func(a, b mongo.BulkWriteError) int { return a.Index - b.Index }).Index]
-	if len(stored) == 0 {
+	if len(stored) == emptyLen {
 		return nil
 	}
-	if _, err := coll.DeleteMany(ctx, bson.D{{Key: "_id", Value: bson.D{{Key: "$in", Value: stored}}}}); err != nil {
-		return fmt.Errorf("undoing the %d documents stored before the failure: %w", len(stored), err)
+	if _, err := coll.DeleteMany(ctx, bson.D{{Key: mongoIDField, Value: bson.D{{Key: mongoOpIn, Value: stored}}}}); err != nil {
+		return fmt.Errorf(errFmtUndoInsert, len(stored), err)
 	}
 	return nil
 }
 
 // mongoMatching reads the documents any of filters matches, by _id.
 func mongoMatching(ctx context.Context, coll *mongo.Collection, filters bson.A) (map[any]bson.D, error) {
-	cur, err := coll.Find(ctx, bson.D{{Key: "$or", Value: filters}})
+	cur, err := coll.Find(ctx, bson.D{{Key: mongoOpOr, Value: filters}})
 	if err != nil {
-		return nil, fmt.Errorf("reading the documents the upsert matches: %w", err)
+		return nil, fmt.Errorf(errFmtUpsertMatches, err)
 	}
 	var docs []bson.D
 	if err := cur.All(ctx, &docs); err != nil {
-		return nil, fmt.Errorf("reading the documents the upsert matches: %w", err)
+		return nil, fmt.Errorf(errFmtUpsertMatches, err)
 	}
 	byID := make(map[any]bson.D, len(docs))
 	for _, d := range docs {
@@ -769,7 +964,7 @@ func mongoMatching(ctx context.Context, coll *mongo.Collection, filters bson.A) 
 
 func mongoID(d bson.D) any {
 	for _, e := range d {
-		if e.Key == "_id" {
+		if e.Key == mongoIDField {
 			return e.Value
 		}
 	}
@@ -783,37 +978,37 @@ func mongoID(d bson.D) any {
 // reverted.
 func undoUpserted(ctx context.Context, coll *mongo.Collection, filters bson.A, before map[any]bson.D, err error) error {
 	applied := filters
-	if bulk, ok := errors.AsType[mongo.BulkWriteException](err); ok && len(bulk.WriteErrors) > 0 {
+	if bulk, ok := errors.AsType[mongo.BulkWriteException](err); ok && len(bulk.WriteErrors) > emptyLen {
 		applied = filters[:slices.MinFunc(bulk.WriteErrors, func(a, b mongo.BulkWriteError) int { return a.Index - b.Index }).Index]
 	}
-	if len(applied) == 0 {
+	if len(applied) == emptyLen {
 		return nil
 	}
-	ids := make(bson.A, 0, len(before))
+	ids := make(bson.A, emptyLen, len(before))
 	for id := range before {
 		ids = append(ids, id)
 	}
-	touched, err := mongoMatching(ctx, coll, append(slices.Clone(applied), bson.D{{Key: "_id", Value: bson.D{{Key: "$in", Value: ids}}}}))
+	touched, err := mongoMatching(ctx, coll, append(slices.Clone(applied), bson.D{{Key: mongoIDField, Value: bson.D{{Key: mongoOpIn, Value: ids}}}}))
 	if err != nil {
-		return fmt.Errorf("undoing the upsert: %w", err)
+		return fmt.Errorf(errFmtUndoUpsert, err)
 	}
 	var restores []mongo.WriteModel
 	var inserted bson.A
 	for id := range touched {
 		if old, ok := before[id]; ok {
-			restores = append(restores, mongo.NewReplaceOneModel().SetFilter(bson.D{{Key: "_id", Value: id}}).SetReplacement(old))
+			restores = append(restores, mongo.NewReplaceOneModel().SetFilter(bson.D{{Key: mongoIDField, Value: id}}).SetReplacement(old))
 		} else {
 			inserted = append(inserted, id)
 		}
 	}
-	if len(inserted) > 0 {
-		if _, err := coll.DeleteMany(ctx, bson.D{{Key: "_id", Value: bson.D{{Key: "$in", Value: inserted}}}}); err != nil {
-			return fmt.Errorf("undoing the %d documents the upsert inserted: %w", len(inserted), err)
+	if len(inserted) > emptyLen {
+		if _, err := coll.DeleteMany(ctx, bson.D{{Key: mongoIDField, Value: bson.D{{Key: mongoOpIn, Value: inserted}}}}); err != nil {
+			return fmt.Errorf(errFmtUndoUpsertInserted, len(inserted), err)
 		}
 	}
-	if len(restores) > 0 {
+	if len(restores) > emptyLen {
 		if _, err := coll.BulkWrite(ctx, restores); err != nil {
-			return fmt.Errorf("restoring the %d documents the upsert updated: %w", len(restores), err)
+			return fmt.Errorf(errFmtUndoUpsertUpdated, len(restores), err)
 		}
 	}
 	return nil
@@ -823,7 +1018,7 @@ func undoUpserted(ctx context.Context, coll *mongo.Collection, filters bson.A, b
 // on uniqueBy gets only its update columns set, a new one is inserted
 // whole under _id = its key.
 func (s *MongoStore) UpsertDocs(ctx context.Context, table, key string, docs []map[string]any, uniqueBy, update []string) error {
-	if len(docs) == 0 {
+	if len(docs) == emptyLen {
 		return nil
 	}
 	models := make([]mongo.WriteModel, len(docs))
@@ -836,7 +1031,7 @@ func (s *MongoStore) UpsertDocs(ctx context.Context, table, key string, docs []m
 			}
 			v, err := bsonValue(doc[c])
 			if err != nil {
-				return fmt.Errorf("orm: mongo upsert into %s: %w", table, err)
+				return fmt.Errorf(errFmtMongoUpsert, table, err)
 			}
 			filter = append(filter, bson.E{Key: mongoField(c, key), Value: v})
 		}
@@ -851,15 +1046,15 @@ func (s *MongoStore) UpsertDocs(ctx context.Context, table, key string, docs []m
 		}
 		insert, err := mongoKeyed(onInsert, key)
 		if err != nil {
-			return fmt.Errorf("orm: mongo upsert into %s: %w", table, err)
+			return fmt.Errorf(errFmtMongoUpsert, table, err)
 		}
-		changes := bson.D{{Key: "$setOnInsert", Value: insert}}
-		if len(set) > 0 {
+		changes := bson.D{{Key: mongoOpSetOnInsert, Value: insert}}
+		if len(set) > emptyLen {
 			fields, err := mongoDoc(set)
 			if err != nil {
-				return fmt.Errorf("orm: mongo upsert into %s: %w", table, err)
+				return fmt.Errorf(errFmtMongoUpsert, table, err)
 			}
-			changes = append(bson.D{{Key: "$set", Value: fields}}, changes...)
+			changes = append(bson.D{{Key: mongoOpSet, Value: fields}}, changes...)
 		}
 		models[i] = mongo.NewUpdateOneModel().SetFilter(filter).SetUpdate(changes).SetUpsert(true)
 		filters[i] = filter
@@ -867,7 +1062,7 @@ func (s *MongoStore) UpsertDocs(ctx context.Context, table, key string, docs []m
 	coll := s.coll(table)
 	var before map[any]bson.D
 	err := s.allOrNothing(ctx, len(models), func(ctx context.Context) error {
-		if len(models) > 1 && mongo.SessionFromContext(ctx) == nil {
+		if len(models) > singleDoc && mongo.SessionFromContext(ctx) == nil {
 			var err error
 			if before, err = mongoMatching(ctx, coll, filters); err != nil {
 				return err
@@ -877,7 +1072,7 @@ func (s *MongoStore) UpsertDocs(ctx context.Context, table, key string, docs []m
 		return err
 	}, func(ctx context.Context, err error) error { return undoUpserted(ctx, coll, filters, before, err) })
 	if err != nil {
-		return fmt.Errorf("orm: mongo upsert into %s: %w", table, err)
+		return fmt.Errorf(errFmtMongoUpsert, table, err)
 	}
 	return nil
 }
@@ -886,7 +1081,7 @@ func (s *MongoStore) UpsertDocs(ctx context.Context, table, key string, docs []m
 func mongoKeyed(doc map[string]any, key string) (bson.D, error) {
 	id, ok := doc[key]
 	if !ok || isZero(id) {
-		return nil, fmt.Errorf("every document needs a key in %q", key)
+		return nil, fmt.Errorf(errFmtDocNeedsKey, key)
 	}
 	d, err := mongoDoc(doc)
 	if err != nil {
@@ -894,16 +1089,16 @@ func mongoKeyed(doc map[string]any, key string) (bson.D, error) {
 	}
 	v, err := bsonValue(id)
 	if err != nil {
-		return nil, fmt.Errorf("field %s: %w", key, err)
+		return nil, fmt.Errorf(errFmtField, key, err)
 	}
-	return append(bson.D{{Key: "_id", Value: v}}, d...), nil
+	return append(bson.D{{Key: mongoIDField, Value: v}}, d...), nil
 }
 
 // mongoField is the BSON field a column filters and sorts on: the key
 // column is mirrored into _id, which MongoDB always indexes.
 func mongoField(column, key string) string {
 	if column == key {
-		return "_id"
+		return mongoIDField
 	}
 	return column
 }
@@ -912,25 +1107,25 @@ func (s *MongoStore) UpdateDocs(ctx context.Context, p Plan, u DocUpdate) (int64
 	table := p.Table
 	filter, err := mongoFilter(p)
 	if err != nil {
-		return 0, err
+		return noCount, err
 	}
 	update := bson.D{}
 	for _, op := range []struct {
 		name   string
 		fields map[string]any
-	}{{"$set", u.Set}, {"$inc", u.Inc}} {
-		if len(op.fields) == 0 {
+	}{{mongoOpSet, u.Set}, {mongoOpInc, u.Inc}} {
+		if len(op.fields) == emptyLen {
 			continue
 		}
 		fields, err := mongoDoc(op.fields)
 		if err != nil {
-			return 0, fmt.Errorf("orm: mongo update on %s: %w", table, err)
+			return noCount, fmt.Errorf(errFmtMongoUpdate, table, err)
 		}
 		update = append(update, bson.E{Key: op.name, Value: fields})
 	}
 	res, err := s.coll(table).UpdateMany(ctx, filter, update)
 	if err != nil {
-		return 0, fmt.Errorf("orm: mongo update on %s: %w", table, err)
+		return noCount, fmt.Errorf(errFmtMongoUpdate, table, err)
 	}
 	return res.MatchedCount, nil
 }
@@ -939,11 +1134,11 @@ func (s *MongoStore) DeleteDocs(ctx context.Context, p Plan) (int64, error) {
 	table := p.Table
 	filter, err := mongoFilter(p)
 	if err != nil {
-		return 0, err
+		return noCount, err
 	}
 	res, err := s.coll(table).DeleteMany(ctx, filter)
 	if err != nil {
-		return 0, fmt.Errorf("orm: mongo delete on %s: %w", table, err)
+		return noCount, fmt.Errorf(errFmtMongoDelete, table, err)
 	}
 	return res.DeletedCount, nil
 }
@@ -952,14 +1147,14 @@ func (s *MongoStore) CountDocs(ctx context.Context, p Plan) (int64, error) {
 	table := p.Table
 	filter, err := mongoFilter(p)
 	if err != nil {
-		return 0, err
+		return noCount, err
 	}
 	if p.Vector != nil {
-		return 0, &ErrNotTranslatable{Reason: "vector search on MongoDB"}
+		return noCount, &ErrNotTranslatable{Reason: reasonMongoVectorSearch}
 	}
 	n, err := s.coll(table).CountDocuments(ctx, filter)
 	if err != nil {
-		return 0, fmt.Errorf("orm: mongo count on %s: %w", table, err)
+		return noCount, fmt.Errorf(errFmtMongoCount, table, err)
 	}
 	return n, nil
 }
@@ -968,51 +1163,51 @@ func (s *MongoStore) CountDocs(ctx context.Context, p Plan) (int64, error) {
 func (s *MongoStore) AggregateDocs(ctx context.Context, p Plan, fn Aggregate, column string) (any, error) {
 	table := p.Table
 	if p.Vector != nil {
-		return nil, &ErrNotTranslatable{Reason: "vector search on MongoDB"}
+		return nil, &ErrNotTranslatable{Reason: reasonMongoVectorSearch}
 	}
 	if err := mongoFieldName(column); err != nil {
 		return nil, err
 	}
-	op, ok := map[Aggregate]string{AggregateSum: "$sum", AggregateAvg: "$avg", AggregateMin: "$min", AggregateMax: "$max"}[fn]
+	op, ok := map[Aggregate]string{AggregateSum: mongoOpSum, AggregateAvg: mongoOpAvg, AggregateMin: mongoOpMin, AggregateMax: mongoOpMax}[fn]
 	if !ok {
-		return nil, fmt.Errorf("orm: mongo aggregate on %s: unknown %s", table, fn)
+		return nil, fmt.Errorf(errFmtMongoUnknownAgg, table, fn)
 	}
 	filter, err := mongoFilter(p)
 	if err != nil {
 		return nil, err
 	}
 	pipeline := mongo.Pipeline{
-		{{Key: "$match", Value: filter}},
-		{{Key: "$group", Value: bson.D{{Key: "_id", Value: nil}, {Key: "v", Value: bson.D{{Key: op, Value: "$" + column}}}}}},
+		{{Key: mongoStageMatch, Value: filter}},
+		{{Key: mongoStageGroup, Value: bson.D{{Key: mongoIDField, Value: nil}, {Key: mongoKeyGroupValue, Value: bson.D{{Key: op, Value: mongoFieldRef + column}}}}}},
 	}
 	cursor, err := s.coll(table).Aggregate(ctx, pipeline)
 	if err != nil {
-		return nil, fmt.Errorf("orm: mongo aggregate on %s: %w", table, err)
+		return nil, fmt.Errorf(errFmtMongoAggregate, table, err)
 	}
 	var out []struct {
 		V any `bson:"v"`
 	}
 	if err := cursor.All(ctx, &out); err != nil {
-		return nil, fmt.Errorf("orm: mongo aggregate on %s: %w", table, err)
+		return nil, fmt.Errorf(errFmtMongoAggregate, table, err)
 	}
-	if len(out) == 0 {
+	if len(out) == emptyLen {
 		return nil, nil
 	}
-	return fromBSON(out[0].V), nil
+	return fromBSON(out[firstIndex].V), nil
 }
 
 // mongoDoc converts a builder document to BSON: values implementing
 // driver.Valuer (orm.JSON, orm.Vector, orm.Encrypted) go through their
 // value form, times stay native.
 func mongoDoc(doc map[string]any) (bson.D, error) {
-	d := make(bson.D, 0, len(doc))
+	d := make(bson.D, emptyLen, len(doc))
 	for _, k := range sortedKeys(doc) {
 		if err := mongoFieldName(k); err != nil {
 			return nil, err
 		}
 		v, err := bsonValue(doc[k])
 		if err != nil {
-			return nil, fmt.Errorf("field %s: %w", k, err)
+			return nil, fmt.Errorf(errFmtField, k, err)
 		}
 		d = append(d, bson.E{Key: k, Value: v})
 	}
@@ -1051,7 +1246,7 @@ func bsonValue(v any) (any, error) {
 	}
 	raw, err := val.Value()
 	if err != nil {
-		return nil, fmt.Errorf("converting %T: %w", v, err)
+		return nil, fmt.Errorf(errFmtConverting, v, err)
 	}
 	return raw, nil
 }
@@ -1059,8 +1254,8 @@ func bsonValue(v any) (any, error) {
 // mongoTime refuses a time finer than BSON's millisecond datetime rather
 // than storing it truncated.
 func mongoTime(t time.Time) (time.Time, error) {
-	if t.Nanosecond()%int(time.Millisecond) != 0 {
-		return t, fmt.Errorf("%s is finer than the millisecond MongoDB stores; truncate it (t.Truncate(time.Millisecond)) or use Timestamps(3)", t.Format(time.RFC3339Nano))
+	if t.Nanosecond()%int(time.Millisecond) != noRemainder {
+		return t, fmt.Errorf(errFmtFinerThanMillis, t.Format(time.RFC3339Nano))
 	}
 	return t.UTC(), nil
 }
@@ -1082,19 +1277,19 @@ func mongoFilter(p Plan) (bson.D, error) {
 // ($where, $ne, ...) anywhere in its path, so a name taken from input
 // cannot change what a query does.
 func mongoFieldName(name string) error {
-	if name == "" || strings.ContainsRune(name, 0) {
-		return fmt.Errorf("orm: %q is not a MongoDB field name", name)
+	if name == noName || strings.ContainsRune(name, nulByte) {
+		return fmt.Errorf(errFmtNotFieldName, name)
 	}
-	for part := range strings.SplitSeq(name, ".") {
-		if strings.HasPrefix(part, "$") {
-			return fmt.Errorf("orm: %q is not a MongoDB field name: a $ part is an operator", name)
+	for part := range strings.SplitSeq(name, mongoPathSeparator) {
+		if strings.HasPrefix(part, mongoOperatorPrefix) {
+			return fmt.Errorf(errFmtOperatorFieldName, name)
 		}
 	}
 	return nil
 }
 
 // mongoNever matches no document.
-var mongoNever = bson.D{{Key: "_id", Value: bson.D{{Key: "$in", Value: bson.A{}}}}}
+var mongoNever = bson.D{{Key: mongoIDField, Value: bson.D{{Key: mongoOpIn, Value: bson.A{}}}}}
 
 // mongoCond compiles a negation-lowered condition. Negative leaves also
 // exclude null and missing fields, which SQL's NULL never satisfies, and a
@@ -1110,36 +1305,36 @@ func mongoCond(n Node, key string) (bson.D, error) {
 			return mongoNever, nil
 		}
 		switch c.Op {
-		case "=":
-			return bson.D{{Key: mongoField(c.Column, key), Value: bson.D{{Key: "$eq", Value: v}}}}, nil
-		case "<>", "!=":
-			return bson.D{{Key: mongoField(c.Column, key), Value: bson.D{{Key: "$nin", Value: bson.A{v, nil}}}}}, nil
-		case ">", ">=", "<", "<=":
-			return bson.D{{Key: mongoField(c.Column, key), Value: bson.D{{Key: "$" + mongoOp(c.Op), Value: v}}}}, nil
-		case "LIKE", "NOT LIKE", "ILIKE", "NOT ILIKE":
+		case string(Eq):
+			return bson.D{{Key: mongoField(c.Column, key), Value: bson.D{{Key: mongoOpEq, Value: v}}}}, nil
+		case string(Neq), string(neqAlias):
+			return bson.D{{Key: mongoField(c.Column, key), Value: bson.D{{Key: mongoOpNin, Value: bson.A{v, nil}}}}}, nil
+		case string(Gt), string(Gte), string(Lt), string(Lte):
+			return bson.D{{Key: mongoField(c.Column, key), Value: bson.D{{Key: mongoOp(c.Op), Value: v}}}}, nil
+		case string(Like), string(NotLike), string(ILike), string(NotILike):
 			re, err := likeRegex(c.Value)
 			if err != nil {
 				return nil, err
 			}
-			options := "s"
-			if strings.Contains(c.Op, "ILIKE") {
-				options = "si"
+			options := mongoRegexDotAll
+			if c.Op == string(ILike) || c.Op == string(NotILike) {
+				options = mongoRegexDotAllFold
 			}
-			match := bson.D{{Key: "$regex", Value: re}, {Key: "$options", Value: options}}
-			if strings.HasPrefix(c.Op, "NOT") {
-				return bson.D{{Key: mongoField(c.Column, key), Value: bson.D{{Key: "$not", Value: match}, {Key: "$ne", Value: nil}}}}, nil
+			match := bson.D{{Key: mongoOpRegex, Value: re}, {Key: mongoOpOptions, Value: options}}
+			if c.Op == string(NotLike) || c.Op == string(NotILike) {
+				return bson.D{{Key: mongoField(c.Column, key), Value: bson.D{{Key: mongoOpNot, Value: match}, {Key: mongoOpNe, Value: nil}}}}, nil
 			}
 			return bson.D{{Key: mongoField(c.Column, key), Value: match}}, nil
 		}
-		return nil, &ErrNotTranslatable{Reason: "operator " + c.Op}
+		return nil, &ErrNotTranslatable{Reason: reasonOperator + c.Op}
 	case List:
-		if len(c.Values) == 0 {
+		if len(c.Values) == emptyLen {
 			if c.Not {
 				return bson.D{}, nil
 			}
 			return mongoNever, nil
 		}
-		vals := make(bson.A, len(c.Values), len(c.Values)+1)
+		vals := make(bson.A, len(c.Values), len(c.Values)+nullSlot)
 		for i, v := range c.Values {
 			var err error
 			if vals[i], err = bsonValue(v); err != nil {
@@ -1147,9 +1342,9 @@ func mongoCond(n Node, key string) (bson.D, error) {
 			}
 		}
 		if c.Not {
-			return bson.D{{Key: mongoField(c.Column, key), Value: bson.D{{Key: "$nin", Value: append(vals, nil)}}}}, nil
+			return bson.D{{Key: mongoField(c.Column, key), Value: bson.D{{Key: mongoOpNin, Value: append(vals, nil)}}}}, nil
 		}
-		return bson.D{{Key: mongoField(c.Column, key), Value: bson.D{{Key: "$in", Value: vals}}}}, nil
+		return bson.D{{Key: mongoField(c.Column, key), Value: bson.D{{Key: mongoOpIn, Value: vals}}}}, nil
 	case Range:
 		lo, err := bsonValue(c.Lo)
 		if err != nil {
@@ -1160,25 +1355,25 @@ func mongoCond(n Node, key string) (bson.D, error) {
 			return nil, err
 		}
 		if c.Not {
-			return bson.D{{Key: "$or", Value: bson.A{
-				bson.D{{Key: mongoField(c.Column, key), Value: bson.D{{Key: "$lt", Value: lo}}}},
-				bson.D{{Key: mongoField(c.Column, key), Value: bson.D{{Key: "$gt", Value: hi}}}},
+			return bson.D{{Key: mongoOpOr, Value: bson.A{
+				bson.D{{Key: mongoField(c.Column, key), Value: bson.D{{Key: mongoOpLt, Value: lo}}}},
+				bson.D{{Key: mongoField(c.Column, key), Value: bson.D{{Key: mongoOpGt, Value: hi}}}},
 			}}}, nil
 		}
-		return bson.D{{Key: mongoField(c.Column, key), Value: bson.D{{Key: "$gte", Value: lo}, {Key: "$lte", Value: hi}}}}, nil
+		return bson.D{{Key: mongoField(c.Column, key), Value: bson.D{{Key: mongoOpGte, Value: lo}, {Key: mongoOpLte, Value: hi}}}}, nil
 	case NullTest:
 		if c.Not {
-			return bson.D{{Key: mongoField(c.Column, key), Value: bson.D{{Key: "$ne", Value: nil}}}}, nil
+			return bson.D{{Key: mongoField(c.Column, key), Value: bson.D{{Key: mongoOpNe, Value: nil}}}}, nil
 		}
 		return bson.D{{Key: mongoField(c.Column, key), Value: nil}}, nil
 	case Composite:
-		parts := make(bson.A, 0, len(c.Parts))
+		parts := make(bson.A, emptyLen, len(c.Parts))
 		for _, p := range c.Parts {
 			sub, err := mongoCond(p, key)
 			if err != nil {
 				return nil, err
 			}
-			if len(sub) == 0 {
+			if len(sub) == emptyLen {
 				if c.Or {
 					return bson.D{}, nil
 				}
@@ -1187,24 +1382,24 @@ func mongoCond(n Node, key string) (bson.D, error) {
 			parts = append(parts, sub)
 		}
 		switch {
-		case len(parts) == 0 && c.Or:
+		case len(parts) == emptyLen && c.Or:
 			return mongoNever, nil
-		case len(parts) == 0:
+		case len(parts) == emptyLen:
 			return bson.D{}, nil
 		case c.Or:
-			return bson.D{{Key: "$or", Value: parts}}, nil
+			return bson.D{{Key: mongoOpOr, Value: parts}}, nil
 		}
-		return bson.D{{Key: "$and", Value: parts}}, nil
+		return bson.D{{Key: mongoOpAnd, Value: parts}}, nil
 	case Negate:
-		return nil, &ErrNotTranslatable{Reason: "negating this condition"}
+		return nil, &ErrNotTranslatable{Reason: reasonNegating}
 	case notTranslatable:
-		return nil, &ErrNotTranslatable{Reason: "conditions on " + c.reason}
+		return nil, &ErrNotTranslatable{Reason: reasonConditionsOn + c.reason}
 	}
-	return nil, &ErrNotTranslatable{Reason: "this condition"}
+	return nil, &ErrNotTranslatable{Reason: reasonThisCondition}
 }
 
 func mongoOp(op string) string {
-	return map[string]string{">": "gt", ">=": "gte", "<": "lt", "<=": "lte"}[op]
+	return map[string]string{string(Gt): mongoOpGt, string(Gte): mongoOpGte, string(Lt): mongoOpLt, string(Lte): mongoOpLte}[op]
 }
 
 // likeRegex turns a SQL LIKE pattern (%, _ and \ escapes) into an
@@ -1213,26 +1408,26 @@ func mongoOp(op string) string {
 func likeRegex(v any) (string, error) {
 	s, ok := v.(string)
 	if !ok {
-		return "", &ErrNotTranslatable{Reason: "LIKE on a non-string"}
+		return noPattern, &ErrNotTranslatable{Reason: reasonLikeNonString}
 	}
 	var b strings.Builder
-	b.WriteString("^")
+	b.WriteString(regexStart)
 	escaped := false
 	for _, r := range s {
 		switch {
 		case escaped:
 			escaped = false
 			b.WriteString(regexp.QuoteMeta(string(r)))
-		case r == '\\':
+		case r == sqltext.Backslash:
 			escaped = true
-		case r == '%':
-			b.WriteString(".*")
-		case r == '_':
-			b.WriteString(".")
+		case r == likeAnyRun:
+			b.WriteString(regexAnyRun)
+		case r == likeAnyChar:
+			b.WriteString(regexAnyChar)
 		default:
 			b.WriteString(regexp.QuoteMeta(string(r)))
 		}
 	}
-	b.WriteString("$")
+	b.WriteString(regexEnd)
 	return b.String(), nil
 }

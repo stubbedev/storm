@@ -8,6 +8,33 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/stubbedev/storm/internal/sqltext"
+)
+
+const (
+	ownConnection   = ""
+	firstRow        = 0
+	nextRow         = 1
+	pickLimit       = 1
+	columnOrderOnly = 1
+	ascendingSign   = -1
+	descendingSign  = 1
+	cmpEqual        = 0
+	coalesceSubOpen = "SELECT COALESCE(("
+	coalesceSubNext = "), "
+)
+
+const (
+	errFmtLoadNeedsKey        = "orm: loading %s onto %s needs a primary key"
+	errFmtLoading             = "orm: loading %s onto %s: %w"
+	errFmtOfManyNeedsKey      = "orm: OfMany on %s needs a primary key to break ties"
+	errFmtOfManyKeyOrder      = "orm: OfMany on %s picks in Go on a document store, and cannot order its %s keys to break ties"
+	errFmtPerParentScope      = "orm: eager loading %s: a Limit or Offset per parent cannot combine with joins, groups or unions in the scope"
+	errFmtPerParentNeedsOrder = "orm: eager loading %s: a Limit or Offset per parent needs an order, and the table has no key to order by"
+	errFmtMorphNoTarget       = "orm: MorphTo on %s has no target %s to constrain"
+	errFmtMorphScopes         = "orm: eager loading the MorphTo of %s: its owners are of several models, so scopes go on each target: Constrain(orm.Target(Posts.ID, scopes...))"
+	errFmtUnorderable         = "orm: cannot order values of type %T"
 )
 
 // Loader is a relation that can be eager loaded onto a slice of M.
@@ -74,7 +101,7 @@ func (q Query[M, MK]) With[R any, RK comparable](rel Loader[M, R, RK], scopes ..
 
 // Load eager-loads a relation onto already retrieved models ($models->load()).
 func Load[M, R any, RK comparable](ctx context.Context, models []M, rel Loader[M, R, RK], scopes ...func(Query[R, RK]) Query[R, RK]) error {
-	return loadInto(ctx, "", models, rel, scopes)
+	return loadInto(ctx, ownConnection, models, rel, scopes)
 }
 
 // LoadMissing eager-loads a relation onto the models it has not been
@@ -88,14 +115,14 @@ func LoadMissing[M, R any, RK comparable](ctx context.Context, models []M, rel L
 			missing = append(missing, i)
 		}
 	}
-	if len(missing) == 0 {
+	if len(missing) == emptyLen {
 		return nil
 	}
 	subset := make([]M, len(missing))
 	for j, i := range missing {
 		subset[j] = models[i]
 	}
-	if err := loadInto(ctx, "", subset, rel, scopes); err != nil {
+	if err := loadInto(ctx, ownConnection, subset, rel, scopes); err != nil {
 		return err
 	}
 	for j, i := range missing {
@@ -137,17 +164,17 @@ func LoadMax[M any, MK comparable, R any, RK comparable, V any](ctx context.Cont
 // writes the aggregate into each model.
 func loadAggregate[M any, MK comparable, V any](ctx context.Context, models []M, into Column[M, MK, V], with func(Query[M, MK]) Query[M, MK]) error {
 	t := into.table
-	if t.PrimaryKey == "" {
-		return fmt.Errorf("orm: loading %s onto %s needs a primary key", into.name, t.Name)
+	if t.PrimaryKey == noColumn {
+		return fmt.Errorf(errFmtLoadNeedsKey, into.name, t.Name)
 	}
-	if len(models) == 0 {
+	if len(models) == emptyLen {
 		return nil
 	}
 	keys := make([]MK, len(models))
 	for i := range models {
 		k, err := t.keyOf(t.key(&models[i]))
 		if err != nil {
-			return fmt.Errorf("orm: loading %s onto %s: %w", into.name, t.Name, err)
+			return fmt.Errorf(errFmtLoading, into.name, t.Name, err)
 		}
 		keys[i] = k
 	}
@@ -159,7 +186,7 @@ func loadAggregate[M any, MK comparable, V any](ctx context.Context, models []M,
 	for i := range rows {
 		k, err := t.keyOf(t.key(&rows[i]))
 		if err != nil {
-			return fmt.Errorf("orm: loading %s onto %s: %w", into.name, t.Name, err)
+			return fmt.Errorf(errFmtLoading, into.name, t.Name, err)
 		}
 		byKey[k] = into.Get(&rows[i])
 	}
@@ -171,16 +198,16 @@ func loadAggregate[M any, MK comparable, V any](ctx context.Context, models []M,
 
 // WithCount selects the number of related rows into a virtual column.
 func (q Query[M, MK]) WithCount[R any, RK comparable](rel Relation[M, R, RK], into Column[M, MK, int64], scopes ...func(Query[R, RK]) Query[R, RK]) Query[M, MK] {
-	return q.AddSelectAs(into, relAggregate[int64](rel, scopes, func(b *SQL) { b.Write("COUNT(*)") }))
+	return q.AddSelectAs(into, relAggregate[int64](rel, scopes, func(b *SQL) { b.Write(countAll) }))
 }
 
 // WithExists selects whether any related row exists into a virtual column.
 func (q Query[M, MK]) WithExists[R any, RK comparable](rel Relation[M, R, RK], into Column[M, MK, bool], scopes ...func(Query[R, RK]) Query[R, RK]) Query[M, MK] {
 	sub := rel.correlate(chain(scopes)).forAggregate()
 	return q.AddSelectAs(into, Scalar[M, bool]{f: func(b *SQL) {
-		b.Write("EXISTS (")
+		b.Write(existsOpen)
 		sub.renderSelect(b, selectOne)
-		b.Write(")")
+		b.Write(sqltext.CloseParen)
 	}})
 }
 
@@ -205,11 +232,11 @@ func relAggregate[V, M, R any, RK comparable](rel Relation[M, R, RK], scopes []f
 	sub := rel.correlate(chain(scopes)).forAggregate()
 	var zero V
 	return Subquery[V]{func(b *SQL) {
-		b.Write("SELECT COALESCE((")
+		b.Write(coalesceSubOpen)
 		sub.renderSelect(b, agg)
-		b.Write("), ")
+		b.Write(coalesceSubNext)
 		b.Arg(zero)
-		b.Write(")")
+		b.Write(sqltext.CloseParen)
 	}}
 }
 
@@ -246,7 +273,7 @@ func (q Query[M, MK]) WhereRelation[R any, RK comparable](rel Relation[M, R, RK]
 
 // HasCount is has('posts', '>=', 3): compares the related row count.
 func (q Query[M, MK]) HasCount[R any, RK comparable](rel Relation[M, R, RK], op Op, n int64, scopes ...func(Query[R, RK]) Query[R, RK]) Query[M, MK] {
-	sub := relAggregate[int64](rel, scopes, func(b *SQL) { b.Write("COUNT(*)") })
+	sub := relAggregate[int64](rel, scopes, func(b *SQL) { b.Write(countAll) })
 	return q.Where(Cond[M]{f: func(b *SQL) { compare(b, sub, op, n) }})
 }
 
@@ -274,11 +301,11 @@ func (h hasBase[M, MK, R, RK, J]) constrain(q Query[R, RK]) Query[R, RK] {
 
 func (h hasBase[M, MK, R, RK, J]) load(ctx context.Context, conn string, parents []M, scope func(Query[R, RK]) Query[R, RK]) (map[J][]R, error) {
 	keys := uniqueKeys(parents, h.local, false)
-	if len(keys) == 0 {
+	if len(keys) == emptyLen {
 		return nil, nil
 	}
 	q := scope(h.constrain(relQuery(h.related, conn).Where(h.foreign.In(keys...))))
-	if q.limit > 0 || q.offset > 0 {
+	if q.limit > noLimit || q.offset > noOffset {
 		q.perParent = h.foreign
 	}
 	children, err := q.WithContext(ctx).Get()
@@ -463,15 +490,15 @@ func (r *HasOneRel[M, MK, R, RK, J]) OfMany[V cmp.Ordered | time.Time](col Colum
 	c := *r
 	t := r.related
 	key := t.keyColumn()
-	first, sign := []Order[R]{col.Asc(), key.Asc()}, -1
+	first, sign := []Order[R]{col.Asc(), key.Asc()}, ascendingSign
 	if useMax {
-		first, sign = []Order[R]{col.Desc(), key.Desc()}, 1
+		first, sign = []Order[R]{col.Desc(), key.Desc()}, descendingSign
 	}
 	if col.Name() == t.PrimaryKey {
-		first = first[:1]
+		first = first[:columnOrderOnly]
 	}
 	c.of = &ofMany[R]{orders: first, better: func(a, b *R) bool {
-		return sign*cmp.Or(compareValues(col.Get(a), col.Get(b)), compareValues(t.key(a), t.key(b))) > 0
+		return sign*cmp.Or(compareValues(col.Get(a), col.Get(b)), compareValues(t.key(a), t.key(b))) > cmpEqual
 	}}
 	return &c
 }
@@ -482,24 +509,24 @@ func (r *HasOneRel[M, MK, R, RK, J]) OfMany[V cmp.Ordered | time.Time](col Colum
 func (r *HasOneRel[M, MK, R, RK, J]) picked() Cond[R] {
 	t, foreign := r.related, r.foreign.name
 	return Cond[R]{f: func(b *SQL) {
-		if t.PrimaryKey == "" {
-			b.fail(fmt.Errorf("orm: OfMany on %s needs a primary key to break ties", t.Name))
+		if t.PrimaryKey == noColumn {
+			b.fail(fmt.Errorf(errFmtOfManyNeedsKey, t.Name))
 			return
 		}
 		outer := cmp.Or(b.alias[t.Name], t.Name)
 		sibling := Cond[R]{f: func(b *SQL) {
 			b.Col(t.Name, foreign)
-			b.Write(" = ")
+			b.Write(sqltext.Equals)
 			b.Ident(outer)
-			b.Write(".")
+			b.Write(sqltext.QualifierSeparator)
 			b.Ident(foreign)
 		}}
-		inner := r.constrain(t.Query().Where(sibling)).OrderBy(r.of.orders...).Limit(1)
+		inner := r.constrain(t.Query().Where(sibling)).OrderBy(r.of.orders...).Limit(pickLimit)
 		inner.alias = ofManyAlias
 		b.Col(t.Name, t.PrimaryKey)
-		b.Write(" = (")
+		b.Write(sqltext.Equals + sqltext.OpenParen)
 		inner.renderSelect(b, func(b *SQL) { b.Col(t.Name, t.PrimaryKey) })
-		b.Write(")")
+		b.Write(sqltext.CloseParen)
 	}}
 }
 
@@ -531,11 +558,11 @@ func (r *HasOneRel[M, MK, R, RK, J]) eagerLoad(ctx context.Context, conn string,
 	}
 	for i := range parents {
 		children := byKey[r.local.Get(&parents[i])]
-		if len(children) == 0 {
+		if len(children) == emptyLen {
 			r.set(&parents[i], nil)
 			continue
 		}
-		pick := children[0]
+		pick := children[firstRow]
 		if r.inverse != nil {
 			r.inverse(&pick, &parents[i])
 		}
@@ -558,7 +585,7 @@ func (r *HasOneRel[M, MK, R, RK, J]) loadPicked(ctx context.Context, conn string
 		return r.load(ctx, conn, parents, func(q Query[R, RK]) Query[R, RK] { return scope(q.Where(r.picked())) })
 	}
 	if !orderable(reflect.TypeFor[RK]()) {
-		return nil, fmt.Errorf("orm: OfMany on %s picks in Go on a document store, and cannot order its %s keys to break ties", r.related.Name, reflect.TypeFor[RK]())
+		return nil, fmt.Errorf(errFmtOfManyKeyOrder, r.related.Name, reflect.TypeFor[RK]())
 	}
 	candidates, err := r.load(ctx, conn, parents, func(q Query[R, RK]) Query[R, RK] { return q })
 	if err != nil {
@@ -566,10 +593,10 @@ func (r *HasOneRel[M, MK, R, RK, J]) loadPicked(ctx context.Context, conn string
 	}
 	var keys []RK
 	for _, rows := range candidates {
-		best := &rows[0]
-		for i := range rows[1:] {
-			if r.of.better(&rows[i+1], best) {
-				best = &rows[i+1]
+		best := &rows[firstRow]
+		for i := range rows[nextRow:] {
+			if r.of.better(&rows[i+nextRow], best) {
+				best = &rows[i+nextRow]
 			}
 		}
 		k, err := r.related.keyOf(r.related.key(best))
@@ -578,7 +605,7 @@ func (r *HasOneRel[M, MK, R, RK, J]) loadPicked(ctx context.Context, conn string
 		}
 		keys = append(keys, k)
 	}
-	if len(keys) == 0 {
+	if len(keys) == emptyLen {
 		return nil, nil
 	}
 	picks, err := scope(relQuery(r.related, conn).WhereKey(keys...)).WithContext(ctx).Get()
@@ -627,7 +654,7 @@ func (r *BelongsToRel[M, MK, R, RK, J]) mark() loadMark[M] {
 func (r *BelongsToRel[M, MK, R, RK, J]) eagerLoad(ctx context.Context, conn string, children []M, scopes []func(Query[R, RK]) Query[R, RK]) error {
 	scope := chain(scopes)
 	byKey := map[J]*R{}
-	if keys := uniqueKeys(children, r.foreign, true); len(keys) > 0 {
+	if keys := uniqueKeys(children, r.foreign, true); len(keys) > emptyLen {
 		owners, err := scope(relQuery(r.related, conn).Where(r.owner.In(keys...)).Scope(r.scopes...)).WithContext(ctx).Get()
 		if err != nil {
 			return err
@@ -678,7 +705,7 @@ func (r *BelongsToRel[M, MK, R, RK, J]) Is(owner *R) Cond[M] { return r.foreign.
 // Touches makes saving or deleting a child update the owner's updated-at
 // ($touches), except under WithoutTimestamps.
 func (r *BelongsToRel[M, MK, R, RK, J]) Touches() {
-	if r.related.UpdatedAt == "" {
+	if r.related.UpdatedAt == noColumn {
 		return
 	}
 	touch := func(ctx context.Context, m *M) error {
@@ -798,7 +825,7 @@ func (r *BelongsToManyRel[M, MK, R, RK, P, PK, J, RJ]) mark() loadMark[M] {
 
 func (r *BelongsToManyRel[M, MK, R, RK, P, PK, J, RJ]) eagerLoad(ctx context.Context, conn string, parents []M, scopes []func(Query[R, RK]) Query[R, RK]) error {
 	keys := uniqueKeys(parents, r.parentKey, false)
-	if len(keys) == 0 {
+	if len(keys) == emptyLen {
 		return nil
 	}
 	q := chain(scopes)(relQuery(r.related, conn).Scope(r.scopes...))
@@ -816,8 +843,8 @@ func (r *BelongsToManyRel[M, MK, R, RK, P, PK, J, RJ]) eagerLoad(ctx context.Con
 		byRelated[rk] = append(byRelated[rk], pivots[i])
 	}
 	out := map[J][]R{}
-	if len(rks) > 0 {
-		q.limit, q.offset = 0, 0
+	if len(rks) > emptyLen {
+		q.limit, q.offset = noLimit, noOffset
 		related, err := q.Where(r.relatedKey.In(rks...)).WithContext(ctx).Get()
 		if err != nil {
 			return err
@@ -849,7 +876,7 @@ func (r *BelongsToManyRel[M, MK, R, RK, P, PK, J, RJ]) eagerLoad(ctx context.Con
 // order, and cut there.
 func (r *BelongsToManyRel[M, MK, R, RK, P, PK, J, RJ]) pivotsOf(ctx context.Context, conn string, keys []J, q Query[R, RK]) ([]P, error) {
 	pq := relQuery(r.pivot, conn).Where(r.pivotParent.In(keys...)).Where(r.pivotConds()...)
-	if q.limit == 0 && q.offset == 0 {
+	if q.limit == noLimit && q.offset == noOffset {
 		return pq.WithContext(ctx).Get()
 	}
 	related, err := perParentSource(q)
@@ -867,13 +894,13 @@ func (r *BelongsToManyRel[M, MK, R, RK, P, PK, J, RJ]) pivotsOf(ctx context.Cont
 // none. A scope that joins, groups or unions cannot be taken over.
 func perParentSource[R any, RK comparable](q Query[R, RK]) (Query[R, RK], error) {
 	q = q.prepared()
-	if len(q.joins) > 0 || len(q.groups) > 0 || len(q.having) > 0 || len(q.unions) > 0 {
-		return q, fmt.Errorf("orm: eager loading %s: a Limit or Offset per parent cannot combine with joins, groups or unions in the scope", q.table.Name)
+	if len(q.joins) > emptyLen || len(q.groups) > emptyLen || len(q.having) > emptyLen || len(q.unions) > emptyLen {
+		return q, fmt.Errorf(errFmtPerParentScope, q.table.Name)
 	}
-	if q.table.PrimaryKey == "" && len(q.orders) == 0 {
-		return q, fmt.Errorf("orm: eager loading %s: a Limit or Offset per parent needs an order, and the table has no key to order by", q.table.Name)
+	if q.table.PrimaryKey == noColumn && len(q.orders) == emptyLen {
+		return q, fmt.Errorf(errFmtPerParentNeedsOrder, q.table.Name)
 	}
-	if len(q.orders) == 0 {
+	if len(q.orders) == emptyLen {
 		q.orders = []Order[R]{q.table.keyOrder()}
 	}
 	return q, nil
@@ -916,7 +943,7 @@ func (r *BelongsToManyRel[M, MK, R, RK, P, PK, J, RJ]) Attach(parent *M, pivots 
 			*r.pivotType.Ptr(&pivots[i]) = r.typeValue
 		}
 		for _, c := range []string{r.pivot.CreatedAt, r.pivot.UpdatedAt} {
-			if c != "" {
+			if c != noColumn {
 				r.pivot.setValue(&pivots[i], c, ts)
 			}
 		}
@@ -937,8 +964,8 @@ func (r *BelongsToManyRel[M, MK, R, RK, P, PK, J, RJ]) AttachIDs(parent *M, ids 
 // Detach removes pivot rows for ids, or all of parent's when none are given.
 func (r *BelongsToManyRel[M, MK, R, RK, P, PK, J, RJ]) Detach(parent *M, ids ...RJ) (int64, error) {
 	ctx := r.context()
-	q := r.pivotQuery("", r.parentKey.Get(parent))
-	if len(ids) > 0 {
+	q := r.pivotQuery(ownConnection, r.parentKey.Get(parent))
+	if len(ids) > emptyLen {
 		q = q.Where(r.pivotRelated.In(ids...))
 	}
 	return q.hardDelete(ctx)
@@ -961,7 +988,7 @@ func (r *BelongsToManyRel[M, MK, R, RK, P, PK, J, RJ]) SyncWithoutDetaching(pare
 
 func (r *BelongsToManyRel[M, MK, R, RK, P, PK, J, RJ]) sync(ctx context.Context, parent *M, ids []RJ, detach bool) (SyncResult[RJ], error) {
 	var res SyncResult[RJ]
-	current, err := r.pivotQuery("", r.parentKey.Get(parent)).WithContext(ctx).Pluck(r.pivotRelated)
+	current, err := r.pivotQuery(ownConnection, r.parentKey.Get(parent)).WithContext(ctx).Pluck(r.pivotRelated)
 	if err != nil {
 		return res, err
 	}
@@ -977,12 +1004,12 @@ func (r *BelongsToManyRel[M, MK, R, RK, P, PK, J, RJ]) sync(ctx context.Context,
 			}
 		}
 	}
-	if len(res.Detached) > 0 {
+	if len(res.Detached) > emptyLen {
 		if _, err := r.WithContext(ctx).Detach(parent, res.Detached...); err != nil {
 			return res, err
 		}
 	}
-	if len(res.Attached) > 0 {
+	if len(res.Attached) > emptyLen {
 		err = r.WithContext(ctx).AttachIDs(parent, res.Attached...)
 	}
 	return res, err
@@ -992,7 +1019,7 @@ func (r *BelongsToManyRel[M, MK, R, RK, P, PK, J, RJ]) sync(ctx context.Context,
 func (r *BelongsToManyRel[M, MK, R, RK, P, PK, J, RJ]) Toggle(parent *M, ids ...RJ) (SyncResult[RJ], error) {
 	ctx := r.context()
 	var res SyncResult[RJ]
-	current, err := r.pivotQuery("", r.parentKey.Get(parent)).WithContext(ctx).Pluck(r.pivotRelated)
+	current, err := r.pivotQuery(ownConnection, r.parentKey.Get(parent)).WithContext(ctx).Pluck(r.pivotRelated)
 	if err != nil {
 		return res, err
 	}
@@ -1008,12 +1035,12 @@ func (r *BelongsToManyRel[M, MK, R, RK, P, PK, J, RJ]) Toggle(parent *M, ids ...
 			res.Attached = append(res.Attached, id)
 		}
 	}
-	if len(res.Detached) > 0 {
+	if len(res.Detached) > emptyLen {
 		if _, err := r.WithContext(ctx).Detach(parent, res.Detached...); err != nil {
 			return res, err
 		}
 	}
-	if len(res.Attached) > 0 {
+	if len(res.Attached) > emptyLen {
 		err = r.WithContext(ctx).AttachIDs(parent, res.Attached...)
 	}
 	return res, err
@@ -1022,7 +1049,7 @@ func (r *BelongsToManyRel[M, MK, R, RK, P, PK, J, RJ]) Toggle(parent *M, ids ...
 // UpdateExistingPivot updates the pivot row linking parent and id.
 func (r *BelongsToManyRel[M, MK, R, RK, P, PK, J, RJ]) UpdateExistingPivot(parent *M, id RJ, sets ...Assignment[P]) (int64, error) {
 	ctx := r.context()
-	return r.pivotQuery("", r.parentKey.Get(parent)).Where(r.pivotRelated.Eq(id)).WithContext(ctx).Update(sets...)
+	return r.pivotQuery(ownConnection, r.parentKey.Get(parent)).Where(r.pivotRelated.Eq(id)).WithContext(ctx).Update(sets...)
 }
 
 // ---------------------------------------------------------------------------
@@ -1040,11 +1067,11 @@ type throughBase[M any, MK comparable, T any, TK comparable, R any, RK comparabl
 
 func (h throughBase[M, MK, T, TK, R, RK, J, TJ]) load(ctx context.Context, conn string, parents []M, scope func(Query[R, RK]) Query[R, RK]) (map[J][]R, error) {
 	keys := uniqueKeys(parents, h.localKey, false)
-	if len(keys) == 0 {
+	if len(keys) == emptyLen {
 		return nil, nil
 	}
 	throughs, err := relQuery(h.through, conn).Where(h.firstKey.In(keys...)).WithContext(ctx).Get()
-	if err != nil || len(throughs) == 0 {
+	if err != nil || len(throughs) == emptyLen {
 		return nil, err
 	}
 	parentsOf := map[TJ][]J{}
@@ -1057,7 +1084,7 @@ func (h throughBase[M, MK, T, TK, R, RK, J, TJ]) load(ctx context.Context, conn 
 		parentsOf[tk] = append(parentsOf[tk], h.firstKey.Get(&throughs[i]))
 	}
 	q := scope(relQuery(h.related, conn).Where(h.secondKey.In(tks...)))
-	if q.limit > 0 || q.offset > 0 {
+	if q.limit > noLimit || q.offset > noOffset {
 		src, err := perParentSource(q)
 		if err != nil {
 			return nil, err
@@ -1084,7 +1111,7 @@ func (h throughBase[M, MK, T, TK, R, RK, J, TJ]) load(ctx context.Context, conn 
 func (h throughBase[M, MK, T, TK, R, RK, J, TJ]) joined(q Query[R, RK]) Query[R, RK] {
 	q = q.Join(h.through, h.secondLocal.EqCol(h.secondKey))
 	if t := h.through; t.softDeletes() {
-		q = q.WhereOf(Cond[T]{f: func(b *SQL) { b.Col(t.Name, t.DeletedAt); b.Write(" IS NULL") }})
+		q = q.WhereOf(Cond[T]{f: func(b *SQL) { b.Col(t.Name, t.DeletedAt); b.Write(isNull) }})
 	}
 	return q
 }
@@ -1186,8 +1213,8 @@ func (r *HasOneThroughRel[M, MK, T, TK, R, RK, J, TJ]) eagerLoad(ctx context.Con
 	}
 	for i := range parents {
 		var one *R
-		if rs := byKey[r.localKey.Get(&parents[i])]; len(rs) > 0 {
-			one = &rs[0]
+		if rs := byKey[r.localKey.Get(&parents[i])]; len(rs) > emptyLen {
+			one = &rs[firstRow]
 		}
 		r.set(&parents[i], one)
 	}
@@ -1267,8 +1294,8 @@ func (r *MorphToRel[M, MK, J]) Constrain(targets ...MorphTarget[J]) *MorphToRel[
 	c.targets = slices.Clone(r.targets)
 	for _, t := range targets {
 		i := slices.IndexFunc(c.targets, func(old MorphTarget[J]) bool { return old.alias() == t.alias() })
-		if i < 0 {
-			c.err = cmp.Or(c.err, fmt.Errorf("orm: MorphTo on %s has no target %s to constrain", r.id.table.Name, t.alias()))
+		if i == notFound {
+			c.err = cmp.Or(c.err, fmt.Errorf(errFmtMorphNoTarget, r.id.table.Name, t.alias()))
 			continue
 		}
 		c.targets[i] = t
@@ -1277,8 +1304,8 @@ func (r *MorphToRel[M, MK, J]) Constrain(targets ...MorphTarget[J]) *MorphToRel[
 }
 
 func (r *MorphToRel[M, MK, J]) eagerLoad(ctx context.Context, conn string, children []M, scopes []func(Query[any, NoKey]) Query[any, NoKey]) error {
-	if len(scopes) > 0 {
-		return fmt.Errorf("orm: eager loading the MorphTo of %s: its owners are of several models, so scopes go on each target: Constrain(orm.Target(Posts.ID, scopes...))", r.id.table.Name)
+	if len(scopes) > emptyLen {
+		return fmt.Errorf(errFmtMorphScopes, r.id.table.Name)
 	}
 	if r.err != nil {
 		return r.err
@@ -1292,7 +1319,7 @@ func (r *MorphToRel[M, MK, J]) eagerLoad(ctx context.Context, conn string, child
 	}
 	loaded := map[string]map[J]any{}
 	for _, tgt := range r.targets {
-		if keys := byType[tgt.alias()]; len(keys) > 0 {
+		if keys := byType[tgt.alias()]; len(keys) > emptyLen {
 			m, err := tgt.load(ctx, conn, keys)
 			if err != nil {
 				return err
@@ -1326,7 +1353,7 @@ func (r *MorphToRel[M, MK, J]) Is(owner any) Cond[M] {
 			return And(r.typ.Eq(t.alias()), r.id.Eq(k))
 		}
 	}
-	return Raw[M]("1 = 0")
+	return Raw[M](alwaysFalse)
 }
 
 // HasMorph is whereHasMorph for one target type: the owner is an R matching scopes.
@@ -1343,7 +1370,7 @@ func (r *MorphToRel[M, MK, J]) HasMorph[R any, RK comparable](key Column[R, RK, 
 
 func relQuery[R any, RK comparable](t *Table[R, RK], conn string) Query[R, RK] {
 	q := t.Query()
-	if conn != "" {
+	if conn != ownConnection {
 		q = q.On(conn)
 	}
 	return q
@@ -1396,5 +1423,5 @@ func compareValues(a, b any) int {
 	case va.Kind() == reflect.String:
 		return strings.Compare(va.String(), vb.String())
 	}
-	panic(fmt.Sprintf("orm: cannot order values of type %T", a))
+	panic(fmt.Sprintf(errFmtUnorderable, a))
 }

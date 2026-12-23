@@ -3,6 +3,8 @@ package orm
 import (
 	"errors"
 	"strings"
+
+	"github.com/stubbedev/storm/internal/sqltext"
 )
 
 // Plan is the engine-independent form of a query: what document stores
@@ -20,6 +22,10 @@ type Plan struct {
 	Limit   int
 	Offset  int
 }
+
+const (
+	noKey = ""
+)
 
 // PlanOrder is one ORDER BY term.
 type PlanOrder struct {
@@ -99,9 +105,9 @@ func (Composite) node() {}
 func (Negate) node()    {}
 
 var negatedOps = map[string]string{
-	"=": "<>", "<>": "=", "!=": "=",
-	">": "<=", ">=": "<", "<": ">=", "<=": ">",
-	"LIKE": "NOT LIKE", "NOT LIKE": "LIKE", "ILIKE": "NOT ILIKE", "NOT ILIKE": "ILIKE",
+	string(Eq): string(Neq), string(Neq): string(Eq), string(neqAlias): string(Eq),
+	string(Gt): string(Lte), string(Gte): string(Lt), string(Lt): string(Gte), string(Lte): string(Gt),
+	string(Like): string(NotLike), string(NotLike): string(Like), string(ILike): string(NotILike), string(NotILike): string(ILike),
 }
 
 // lowerNegations rewrites n so negation sits only in leaves, as SQL's
@@ -173,7 +179,7 @@ func planColumns(p Plan) []string {
 		}
 	}
 	walk(p.Where)
-	if p.Key != "" {
+	if p.Key != noKey {
 		cols = append(cols, p.Key)
 	}
 	return cols
@@ -183,7 +189,7 @@ func planColumns(p Plan) []string {
 // form a row query on a document store accepts as SQL does; any other dot
 // stays, as the nested-field path both stores read it as.
 func unqualified(col, table string) string {
-	if prefix, rest, ok := strings.Cut(col, "."); ok && prefix == table {
+	if prefix, rest, ok := strings.Cut(col, sqltext.QualifierSeparator); ok && prefix == table {
 		return rest
 	}
 	return col
@@ -226,8 +232,10 @@ func (notTranslatable) node() {}
 // document store: joins, subqueries, unions, raw SQL fragments and the like.
 type ErrNotTranslatable struct{ Reason string }
 
+const errNotTranslatablePrefix = "orm: not supported on a document store: "
+
 func (e *ErrNotTranslatable) Error() string {
-	return "orm: not supported on a document store: " + e.Reason
+	return errNotTranslatablePrefix + e.Reason
 }
 
 // IsNotTranslatable reports whether err is a document-store translation

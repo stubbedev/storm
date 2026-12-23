@@ -12,10 +12,47 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/stubbedev/storm/internal/sqltext"
+)
+
+const (
+	oneRow          = 1
+	soleProbe       = 2
+	pluckValueIndex = 0
+	pluckKeyIndex   = 1
+	minChunkSize    = 1
+	chunkWhileSize  = 500
+	minPerPage      = 1
+	firstPosition   = 1
+	ceilingBias     = 1
+	lookahead       = 1
+	singleTerm      = 1
+	restStart       = 1
+	noCursor        = ""
+	aggregateAlias  = "aggregate"
+	countFromOpen   = selectKeyword + countAll + sqltext.From + sqltext.OpenParen
+	keywordExplain  = "EXPLAIN "
+	docOpPluck      = "pluck"
+
+	reasonPluckExpression     = "plucking an expression rather than a column"
+	reasonAggregateExpression = "aggregating an expression rather than a column"
+	reasonExplain             = "explain"
+
+	errStopIteration           = "orm: stop iteration"
+	errFmtPluck                = "orm: pluck %s from %s: %w"
+	errFmtPluckOn              = "orm: pluck on %s: %w"
+	errFmtChunkSize            = "orm: chunk size must be at least 1, got %d"
+	errFmtPaginate             = "orm: paginate needs perPage and page of at least 1, got %d and %d"
+	errCursorNeedsColumnOrders = "orm: CursorPaginate needs column orders"
+	errFmtCursorPerPage        = "orm: CursorPaginate needs perPage of at least 1, got %d"
+	errFmtEncodingCursor       = "orm: encoding a cursor: %w"
+	errFmtBadCursor            = "orm: bad cursor: %w"
+	errFmtCursorValueCount     = "orm: bad cursor: %d values for %d order columns"
 )
 
 // ErrStop can be returned from a Chunk callback to stop without an error.
-var ErrStop = errors.New("orm: stop iteration")
+var ErrStop = errors.New(errStopIteration)
 
 // Get runs the query and returns all matching models with eager loads applied.
 func (q Query[M, K]) Get() ([]M, error) {
@@ -49,7 +86,7 @@ func (q Query[M, K]) scan(rows *resultRows) ([]M, error) {
 	var zero M
 	for rows.Next() {
 		models = append(models, zero)
-		m := &models[len(models)-1]
+		m := &models[len(models)-lastElement]
 		dests.bind(m)
 		if err := rows.Scan(args...); err != nil {
 			return nil, err
@@ -83,12 +120,12 @@ func (s Session[M, K]) All() ([]M, error) {
 // First returns the first matching model or ErrNotFound (first / firstOrFail).
 func (q Query[M, K]) First() (M, error) {
 	ctx := q.context()
-	models, err := q.Limit(1).WithContext(ctx).Get()
-	if err != nil || len(models) == 0 {
+	models, err := q.Limit(oneRow).WithContext(ctx).Get()
+	if err != nil || len(models) == emptyLen {
 		var zero M
 		return zero, cmp.Or(err, ErrNotFound)
 	}
-	return models[0], nil
+	return models[firstIndex], nil
 }
 
 // FirstOr returns the first match, or the result of fn if there is none.
@@ -104,7 +141,7 @@ func (q Query[M, K]) FirstOr(fn func() (M, error)) (M, error) {
 // Sole returns the only matching model; ErrNotFound or ErrMultipleRecords otherwise.
 func (q Query[M, K]) Sole() (M, error) {
 	ctx := q.context()
-	return sole(q.Limit(2).WithContext(ctx).Get())
+	return sole(q.Limit(soleProbe).WithContext(ctx).Get())
 }
 
 // sole is the one item of items: ErrNotFound for none, ErrMultipleRecords
@@ -114,12 +151,12 @@ func sole[T any](items []T, err error) (T, error) {
 	switch {
 	case err != nil:
 		return zero, err
-	case len(items) == 0:
+	case len(items) == emptyLen:
 		return zero, ErrNotFound
-	case len(items) > 1:
+	case len(items) > oneRow:
 		return zero, ErrMultipleRecords
 	}
-	return items[0], nil
+	return items[firstIndex], nil
 }
 
 // Find returns the model with the given primary key (find / findOrFail).
@@ -174,10 +211,10 @@ func (q Query[M, K]) Exists() (bool, error) {
 	ctx := q.context()
 	q = q.prepared()
 	if n, ok, err := q.countDocs(ctx); ok {
-		return err == nil && n > 0, err
+		return err == nil && n > noCount, err
 	}
 	q.extras, q.eager = nil, nil
-	rows, err := q.Limit(1).query(ctx, func(b *SQL) { q.Limit(1).renderSelect(b, selectOne) })
+	rows, err := q.Limit(oneRow).query(ctx, func(b *SQL) { q.Limit(oneRow).renderSelect(b, selectOne) })
 	if err != nil {
 		return false, err
 	}
@@ -197,13 +234,13 @@ func (q Query[M, K]) Count() (int64, error) {
 	if n, ok, err := q.countDocs(ctx); ok {
 		return n, err
 	}
-	if len(q.groups) > 0 || q.distinct || len(q.unions) > 0 {
+	if len(q.groups) > emptyLen || q.distinct || len(q.unions) > emptyLen {
 		inner := q.forAggregate()
 		return scalarOn[int64](ctx, q.connName(), func(b *SQL) {
-			b.Write("SELECT COUNT(*) FROM (")
+			b.Write(countFromOpen)
 			inner.renderSelect(b, nil)
-			b.Write(") AS ")
-			b.Ident("aggregate")
+			b.Write(sqltext.CloseParen, sqltext.As)
+			b.Ident(aggregateAlias)
 		})
 	}
 	return selectScalar[int64](ctx, q, Count[M]().build)
@@ -241,8 +278,8 @@ func (q Query[M, K]) Pluck[V any](e Expr[M, V]) ([]V, error) {
 		}
 		out := make([]V, len(docs))
 		for i, d := range docs {
-			if err := (nullable{&out[i]}).Scan(d[cols[0]]); err != nil {
-				return nil, fmt.Errorf("orm: pluck %s from %s: %w", cols[0], q.table.Name, err)
+			if err := (nullable{&out[i]}).Scan(d[cols[firstIndex]]); err != nil {
+				return nil, fmt.Errorf(errFmtPluck, cols[firstIndex], q.table.Name, err)
 			}
 		}
 		return out, nil
@@ -275,18 +312,18 @@ func (q Query[M, K]) PluckMap[G comparable, V any](key Expr[M, G], val Expr[M, V
 		for _, d := range docs {
 			var k G
 			var v V
-			if err := (nullable{&v}).Scan(d[cols[0]]); err != nil {
-				return nil, fmt.Errorf("orm: pluck %s from %s: %w", cols[0], q.table.Name, err)
+			if err := (nullable{&v}).Scan(d[cols[pluckValueIndex]]); err != nil {
+				return nil, fmt.Errorf(errFmtPluck, cols[pluckValueIndex], q.table.Name, err)
 			}
-			if err := (nullable{&k}).Scan(d[cols[1]]); err != nil {
-				return nil, fmt.Errorf("orm: pluck %s from %s: %w", cols[1], q.table.Name, err)
+			if err := (nullable{&k}).Scan(d[cols[pluckKeyIndex]]); err != nil {
+				return nil, fmt.Errorf(errFmtPluck, cols[pluckKeyIndex], q.table.Name, err)
 			}
 			out[k] = v
 		}
 		return out, nil
 	}
 	rows, err := q.query(ctx, func(b *SQL) {
-		q.renderSelect(b, func(b *SQL) { val.build(b); b.Write(", "); key.build(b) })
+		q.renderSelect(b, func(b *SQL) { val.build(b); b.Write(sqltext.ListSeparator); key.build(b) })
 	})
 	if err != nil {
 		return nil, err
@@ -312,31 +349,31 @@ func (q Query[M, K]) pluckDocs(ctx context.Context, exprs ...AnyExpr) ([]map[str
 	cols := make([]string, len(exprs))
 	for i, e := range exprs {
 		f, ok := e.(interface{ docColumn() string })
-		if !ok || f.docColumn() == "" {
-			return nil, nil, true, fmt.Errorf("orm: pluck on %s: %w", q.table.Name, &ErrNotTranslatable{Reason: "plucking an expression rather than a column"})
+		if !ok || f.docColumn() == noDocColumn {
+			return nil, nil, true, fmt.Errorf(errFmtPluckOn, q.table.Name, &ErrNotTranslatable{Reason: reasonPluckExpression})
 		}
 		cols[i] = f.docColumn()
 	}
-	p, err := q.planOf("pluck")
+	p, err := q.planOf(docOpPluck)
 	if err != nil {
 		return nil, nil, true, err
 	}
 	p.Columns = cols
 	start := time.Now()
 	docs, err := ds.FindDocs(ctx, p)
-	emitDoc(q.connName(), "pluck", p, time.Since(start), err)
+	emitDoc(q.connName(), docOpPluck, p, time.Since(start), err)
 	return docs, cols, true, err
 }
 
 // Value returns one expression from the first row.
 func (q Query[M, K]) Value[V any](e Expr[M, V]) (V, error) {
 	ctx := q.context()
-	vs, err := q.Limit(1).WithContext(ctx).Pluck(e)
-	if err != nil || len(vs) == 0 {
+	vs, err := q.Limit(oneRow).WithContext(ctx).Pluck(e)
+	if err != nil || len(vs) == emptyLen {
 		var zero V
 		return zero, cmp.Or(err, ErrNotFound)
 	}
-	return vs[0], nil
+	return vs[firstIndex], nil
 }
 
 // KeyBy returns the models indexed by a column.
@@ -384,7 +421,7 @@ func (q Query[M, K]) Map[R any](fn func(M) R) ([]R, error) {
 }
 
 func (q Query[M, K]) forAggregate() Query[M, K] {
-	q.orders, q.limit, q.offset, q.eager, q.extras = nil, 0, 0, nil, nil
+	q.orders, q.limit, q.offset, q.eager, q.extras = nil, noLimit, noOffset, nil, nil
 	return q
 }
 
@@ -405,9 +442,9 @@ func aggregate[V, M any, K comparable](ctx context.Context, q Query[M, K], agg A
 	}
 	method := strings.ToLower(agg.String())
 	f, ok := e.(interface{ docColumn() string })
-	if !ok || f.docColumn() == "" {
+	if !ok || f.docColumn() == noDocColumn {
 		var zero V
-		return zero, fmt.Errorf("orm: %s on %s: %w", method, q.table.Name, &ErrNotTranslatable{Reason: "aggregating an expression rather than a column"})
+		return zero, fmt.Errorf(errFmtMethodOnTable, method, q.table.Name, &ErrNotTranslatable{Reason: reasonAggregateExpression})
 	}
 	p, err := q.planOf(method)
 	if err != nil {
@@ -430,7 +467,7 @@ func (q Query[M, K]) Explain() ([]map[string]any, error) {
 	if _, ok, err := q.docstore(ctx); err != nil {
 		return nil, err
 	} else if ok {
-		return nil, &ErrNotTranslatable{Reason: "explain"}
+		return nil, &ErrNotTranslatable{Reason: reasonExplain}
 	}
 	q = q.prepared()
 	q.extras, q.eager = nil, nil
@@ -440,7 +477,7 @@ func (q Query[M, K]) Explain() ([]map[string]any, error) {
 // explainOn returns the engine's plan for the SELECT query renders.
 func explainOn(ctx context.Context, conn string, query frag) ([]map[string]any, error) {
 	rows, err := readRows(ctx, conn, func(b *SQL) {
-		b.Write("EXPLAIN ")
+		b.Write(keywordExplain)
 		query(b)
 	})
 	if err != nil {
@@ -468,7 +505,7 @@ func (q Query[M, K]) Chunk(size int, fn func([]M) error) error {
 // without the key, vector searches) and document stores keep theirs.
 func (q Query[M, K]) stableOrder(ctx context.Context) Query[M, K] {
 	t := q.table
-	if t.PrimaryKey == "" || len(q.groups) > 0 || q.distinct || len(q.unions) > 0 {
+	if t.PrimaryKey == noKey || len(q.groups) > emptyLen || q.distinct || len(q.unions) > emptyLen {
 		return q
 	}
 	if q.selects != nil && !slices.Contains(names(q.selects), t.PrimaryKey) {
@@ -492,15 +529,15 @@ func (q Query[M, K]) ChunkByID(size int, fn func([]M) error) error {
 // chunkPages hands fn the pages of size rows that page fetches by offset,
 // until a short page.
 func chunkPages[T any](size int, page func(limit, offset int) ([]T, error), fn func([]T) error) error {
-	if size < 1 {
-		return fmt.Errorf("orm: chunk size must be at least 1, got %d", size)
+	if size < minChunkSize {
+		return fmt.Errorf(errFmtChunkSize, size)
 	}
-	for offset := 0; ; offset += size {
+	for offset := noOffset; ; offset += size {
 		items, err := page(size, offset)
 		if err != nil {
 			return err
 		}
-		if len(items) > 0 {
+		if len(items) > emptyLen {
 			if err := fn(items); err != nil {
 				return ignoreStop(err)
 			}
@@ -528,8 +565,8 @@ func eachChunk[T any](chunks iter.Seq2[[]T, error], fn func([]T) error) error {
 // key, so rows changed or deleted by the consumer never shift the pages.
 func keysetChunks[T any](size int, fetch func(after any) ([]T, error), key func(T) (any, error)) iter.Seq2[[]T, error] {
 	return func(yield func([]T, error) bool) {
-		if size < 1 {
-			yield(nil, fmt.Errorf("orm: chunk size must be at least 1, got %d", size))
+		if size < minChunkSize {
+			yield(nil, fmt.Errorf(errFmtChunkSize, size))
 			return
 		}
 		var after any
@@ -539,10 +576,10 @@ func keysetChunks[T any](size int, fetch func(after any) ([]T, error), key func(
 				yield(nil, err)
 				return
 			}
-			if len(items) == 0 || !yield(items, nil) || len(items) < size {
+			if len(items) == emptyLen || !yield(items, nil) || len(items) < size {
 				return
 			}
-			if after, err = key(items[len(items)-1]); err != nil {
+			if after, err = key(items[len(items)-lastElement]); err != nil {
 				yield(nil, err)
 				return
 			}
@@ -593,7 +630,7 @@ func (q Query[M, K]) ChunkWhile(compare func(prev, cur M) bool, fn func([]M) err
 	ctx := q.context()
 	var batch []M
 	flush := func() error {
-		if len(batch) > 0 {
+		if len(batch) > emptyLen {
 			if err := fn(batch); err != nil {
 				return ignoreStop(err)
 			}
@@ -601,12 +638,12 @@ func (q Query[M, K]) ChunkWhile(compare func(prev, cur M) bool, fn func([]M) err
 		}
 		return nil
 	}
-	for models, err := range q.chunksByID(ctx, 500) {
+	for models, err := range q.chunksByID(ctx, chunkWhileSize) {
 		if err != nil {
 			return err
 		}
 		for _, m := range models {
-			if len(batch) > 0 && !compare(batch[len(batch)-1], m) {
+			if len(batch) > emptyLen && !compare(batch[len(batch)-lastElement], m) {
 				if err := flush(); err != nil {
 					return err
 				}
@@ -719,8 +756,8 @@ func (q Query[M, K]) SimplePaginate(perPage, page int) (SimplePage[M], error) {
 }
 
 func checkPage(perPage, page int) error {
-	if perPage < 1 || page < 1 {
-		return fmt.Errorf("orm: paginate needs perPage and page of at least 1, got %d and %d", perPage, page)
+	if perPage < minPerPage || page < firstPage {
+		return fmt.Errorf(errFmtPaginate, perPage, page)
 	}
 	return nil
 }
@@ -733,15 +770,15 @@ func paginate[T any](perPage, page int, count func() (int64, error), get func(li
 	if err != nil {
 		return Page[T]{}, err
 	}
-	offset := (page - 1) * perPage
+	offset := (page - firstPage) * perPage
 	items, err := get(perPage, offset)
 	if err != nil {
 		return Page[T]{}, err
 	}
-	last := max(1, int((total+int64(perPage)-1)/int64(perPage)))
+	last := max(firstPage, int((total+int64(perPage)-ceilingBias)/int64(perPage)))
 	p := Page[T]{Items: items, Total: total, PerPage: perPage, CurrentPage: page, LastPage: last, HasMore: page < last}
-	if len(items) > 0 {
-		p.From = int64(offset) + 1
+	if len(items) > emptyLen {
+		p.From = int64(offset) + firstPosition
 		p.To = int64(offset + len(items))
 	}
 	return p, nil
@@ -751,7 +788,7 @@ func simplePaginate[T any](perPage, page int, get func(limit, offset int) ([]T, 
 	if err := checkPage(perPage, page); err != nil {
 		return SimplePage[T]{}, err
 	}
-	items, err := get(perPage+1, (page-1)*perPage)
+	items, err := get(perPage+lookahead, (page-firstPage)*perPage)
 	if err != nil {
 		return SimplePage[T]{}, err
 	}
@@ -768,13 +805,13 @@ func simplePaginate[T any](perPage, page int, get func(limit, offset int) ([]T, 
 func (q Query[M, K]) CursorPaginate(perPage int, cursor string) (CursorPage[M], error) {
 	ctx := q.context()
 	orders := q.orders
-	if len(orders) == 0 {
+	if len(orders) == emptyLen {
 		orders = []Order[M]{q.table.keyOrder()}
 	}
 	terms := make([]keysetTerm, len(orders))
 	for i, o := range orders {
 		if o.col == nil {
-			return CursorPage[M]{}, errors.New("orm: CursorPaginate needs column orders")
+			return CursorPage[M]{}, errors.New(errCursorNeedsColumnOrders)
 		}
 		terms[i] = keysetTerm{e: o.col, col: o.col.Name(), desc: o.desc, pos: i}
 		if nullableColumn(o.col) || slices.Contains(q.table.NullZero, o.col.Name()) {
@@ -858,12 +895,12 @@ func cursorPaginate[T, M any](perPage int, encoded string, terms []keysetTerm,
 	fetch func(terms []keysetTerm, after *Cond[M], limit int) ([]T, error),
 	value func(item T, i int) any,
 ) (CursorPage[T], error) {
-	if perPage < 1 {
-		return CursorPage[T]{}, fmt.Errorf("orm: CursorPaginate needs perPage of at least 1, got %d", perPage)
+	if perPage < minPerPage {
+		return CursorPage[T]{}, fmt.Errorf(errFmtCursorPerPage, perPage)
 	}
 	order, vals, prev := terms, []any(nil), false
 	var err error
-	if encoded != "" {
+	if encoded != noCursor {
 		if vals, prev, err = decodeCursor(encoded, len(terms), decode); err != nil {
 			return CursorPage[T]{}, err
 		}
@@ -877,7 +914,7 @@ func cursorPaginate[T, M any](perPage int, encoded string, terms []keysetTerm,
 	var items []T
 	for _, seg := range keysetSegments[M](order, vals) {
 		var got []T
-		got, err = fetch(seg.order, seg.after, perPage+1-len(items))
+		got, err = fetch(seg.order, seg.after, perPage+lookahead-len(items))
 		if err != nil {
 			return CursorPage[T]{}, err
 		}
@@ -893,7 +930,7 @@ func cursorPaginate[T, M any](perPage int, encoded string, terms []keysetTerm,
 		slices.Reverse(items)
 	}
 	page := CursorPage[T]{Items: items, PerPage: perPage}
-	if len(items) == 0 {
+	if len(items) == emptyLen {
 		return page, nil
 	}
 	encode := func(item T, back bool) (string, error) {
@@ -901,23 +938,23 @@ func cursorPaginate[T, M any](perPage int, encoded string, terms []keysetTerm,
 		for i := range terms {
 			raw, err := json.Marshal(value(item, i))
 			if err != nil {
-				return "", fmt.Errorf("orm: encoding a cursor: %w", err)
+				return noCursor, fmt.Errorf(errFmtEncodingCursor, err)
 			}
 			c.Values[i] = raw
 		}
 		raw, err := json.Marshal(c)
 		if err != nil {
-			return "", fmt.Errorf("orm: encoding a cursor: %w", err)
+			return noCursor, fmt.Errorf(errFmtEncodingCursor, err)
 		}
 		return base64.RawURLEncoding.EncodeToString(raw), nil
 	}
 	if prev || more {
-		if page.NextCursor, err = encode(items[len(items)-1], false); err != nil {
+		if page.NextCursor, err = encode(items[len(items)-lastElement], false); err != nil {
 			return CursorPage[T]{}, err
 		}
 	}
-	if prev && more || !prev && encoded != "" {
-		if page.PrevCursor, err = encode(items[0], true); err != nil {
+	if prev && more || !prev && encoded != noCursor {
+		if page.PrevCursor, err = encode(items[firstIndex], true); err != nil {
 			return CursorPage[T]{}, err
 		}
 	}
@@ -927,22 +964,22 @@ func cursorPaginate[T, M any](perPage int, encoded string, terms []keysetTerm,
 func decodeCursor(encoded string, n int, decode func(i int, raw json.RawMessage) (any, error)) ([]any, bool, error) {
 	raw, err := base64.RawURLEncoding.DecodeString(encoded)
 	if err != nil {
-		return nil, false, fmt.Errorf("orm: bad cursor: %w", err)
+		return nil, false, fmt.Errorf(errFmtBadCursor, err)
 	}
 	var c cursor
 	if err := json.Unmarshal(raw, &c); err != nil {
-		return nil, false, fmt.Errorf("orm: bad cursor: %w", err)
+		return nil, false, fmt.Errorf(errFmtBadCursor, err)
 	}
 	if len(c.Values) != n {
-		return nil, false, fmt.Errorf("orm: bad cursor: %d values for %d order columns", len(c.Values), n)
+		return nil, false, fmt.Errorf(errFmtCursorValueCount, len(c.Values), n)
 	}
 	vals := make([]any, n)
 	for i, p := range c.Values {
-		if string(p) == "null" {
+		if string(p) == jsonNull {
 			continue
 		}
 		if vals[i], err = decode(i, p); err != nil {
-			return nil, false, fmt.Errorf("orm: bad cursor: %w", err)
+			return nil, false, fmt.Errorf(errFmtBadCursor, err)
 		}
 	}
 	return vals, c.Prev, nil
@@ -954,8 +991,8 @@ type keysetSegment[M any] struct {
 }
 
 func keysetSegments[M any](terms []keysetTerm, vals []any) []keysetSegment[M] {
-	t := terms[0]
-	if t.nulls == NullsDefault || len(terms) == 1 {
+	t := terms[firstIndex]
+	if t.nulls == NullsDefault || len(terms) == singleTerm {
 		if vals == nil {
 			return []keysetSegment[M]{{order: terms}}
 		}
@@ -964,10 +1001,10 @@ func keysetSegments[M any](terms []keysetTerm, vals []any) []keysetSegment[M] {
 	}
 	plain := t
 	plain.nulls = NullsDefault
-	valued := slices.Concat([]keysetTerm{plain}, terms[1:])
+	valued := slices.Concat([]keysetTerm{plain}, terms[restStart:])
 	notNull := keysetNull[M](t, true)
 	nulls := func(restVals []any) []keysetSegment[M] {
-		segs := keysetSegments[M](terms[1:], restVals)
+		segs := keysetSegments[M](terms[restStart:], restVals)
 		for i, seg := range segs {
 			after := keysetNull[M](t, false)
 			if seg.after != nil {
@@ -982,7 +1019,7 @@ func keysetSegments[M any](terms []keysetTerm, vals []any) []keysetSegment[M] {
 		return append([]keysetSegment[M]{{after: &notNull, order: valued}}, nulls(nil)...)
 	case vals == nil:
 		return append(nulls(nil), keysetSegment[M]{after: &notNull, order: valued})
-	case vals[0] != nil:
+	case vals[firstIndex] != nil:
 		after := keysetAfter[M](valued, vals)
 		values := keysetSegment[M]{after: &after, order: valued}
 		if t.nulls == NullsLast {
@@ -990,17 +1027,17 @@ func keysetSegments[M any](terms []keysetTerm, vals []any) []keysetSegment[M] {
 		}
 		return []keysetSegment[M]{values}
 	case t.nulls == NullsLast:
-		return nulls(vals[1:])
+		return nulls(vals[restStart:])
 	}
-	return append(nulls(vals[1:]), keysetSegment[M]{after: &notNull, order: valued})
+	return append(nulls(vals[restStart:]), keysetSegment[M]{after: &notNull, order: valued})
 }
 
 func keysetAfter[M any](terms []keysetTerm, vals []any) Cond[M] {
-	t, v := terms[0], vals[0]
-	if len(terms) == 1 {
+	t, v := terms[firstIndex], vals[firstIndex]
+	if len(terms) == singleTerm {
 		return keysetPast[M](t, v, false)
 	}
-	rest := keysetAfter[M](terms[1:], vals[1:])
+	rest := keysetAfter[M](terms[restStart:], vals[restStart:])
 	switch {
 	case v != nil:
 		return And(keysetPast[M](t, v, true), Or(keysetPast[M](t, v, false), rest))
@@ -1017,9 +1054,9 @@ func keysetPast[M any](t keysetTerm, v any, orEqual bool) Cond[M] {
 		}
 		return keysetNull[M](t, true)
 	}
-	op := map[bool]string{false: ">", true: "<"}[t.desc] + map[bool]string{false: "", true: "="}[orEqual]
+	op := string(map[bool]map[bool]Op{false: {false: Gt, true: Gte}, true: {false: Lt, true: Lte}}[t.desc][orEqual])
 	c := Cond[M]{
-		f:  func(b *SQL) { t.e.build(b); b.Write(" ", op, " "); b.Arg(v) },
+		f:  func(b *SQL) { t.e.build(b); b.Write(sqltext.Space, op, sqltext.Space); b.Arg(v) },
 		ir: Field{Column: t.col, Op: op, Value: v},
 	}
 	if t.nulls == NullsLast {
@@ -1030,7 +1067,7 @@ func keysetPast[M any](t keysetTerm, v any, orEqual bool) Cond[M] {
 
 func keysetNull[M any](t keysetTerm, not bool) Cond[M] {
 	return Cond[M]{
-		f:  func(b *SQL) { t.e.build(b); b.Write(map[bool]string{false: " IS NULL", true: " IS NOT NULL"}[not]) },
+		f:  func(b *SQL) { t.e.build(b); b.Write(map[bool]string{false: isNull, true: isNotNull}[not]) },
 		ir: NullTest{Column: t.col, Not: not},
 	}
 }

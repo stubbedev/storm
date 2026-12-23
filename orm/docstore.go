@@ -6,6 +6,79 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/stubbedev/storm/internal/sqltext"
+)
+
+const (
+	noCount  = 0
+	noTable  = ""
+	noDocKey = ""
+)
+
+const (
+	docOpQuery    = "query"
+	docOpFind     = "find"
+	docOpFindKeys = "find keys"
+	docOpCount    = "count"
+	docOpUpdate   = "update"
+	docOpDelete   = "delete"
+)
+
+const (
+	reasonJoins         = "joins"
+	reasonGroupBy       = "groupBy / having"
+	reasonUnions        = "unions"
+	reasonDistinct      = "distinct"
+	reasonRowLocks      = "row locks"
+	reasonExtras        = "addSelect aggregates (withCount and friends)"
+	reasonPerParent     = "a Limit or Offset per parent in an eager load"
+	reasonRawCondition  = "a raw or SQL-specific condition (whereRaw, whereExists, subqueries)"
+	reasonVectorOrders  = "more than one vector order"
+	reasonExprOrder     = "orderByRaw or ordering by an expression"
+	reasonExprAssigned  = "an expression assigned to "
+	reasonExprInserted  = "an expression inserted into "
+	reasonForeignColumn = "conditions on a column of "
+	errLimitedNeedsKey  = "a limited update or delete needs a key column"
+	errFmtDuplicateKey  = "orm: duplicate %s in %s: %v"
+	errFmtMethodOnTable = "orm: %s on %s: %w"
+	errFmtAggregate     = "orm: %s of %s on %s: %w"
+	errFmtNeedsDocKey   = "orm: %s: %s needs a uuid, ulid or manual key on a document store"
+	errFmtHydrating     = "orm: hydrating %s.%s: %w"
+	errFmtField         = "field %s: %w"
+	errFmtConverting    = "converting %T: %w"
+	reasonOperator      = "operator "
+	reasonNegating      = "negating this condition"
+	reasonConditionsOn  = "conditions on "
+	reasonThisCondition = "this condition"
+	fmtUnknownAggregate = "Aggregate(%d)"
+	fmtInsertSummary    = "insert %s (%d documents)"
+)
+
+const (
+	aggregateSumName = "SUM"
+	aggregateAvgName = "AVG"
+	aggregateMinName = "MIN"
+	aggregateMaxName = "MAX"
+)
+
+const (
+	summarySeparator = " "
+	summaryOf        = " of"
+	summaryWhere     = " where "
+	summaryNearest   = " nearest "
+	summaryOrderBy   = " order by "
+	summaryDesc      = " desc"
+	summaryLimit     = " limit %d"
+	summaryOffset    = " offset %d"
+	summaryField     = "%s %s %s"
+	summaryNot       = "not "
+	summaryIn        = "%s in [%s]"
+	summaryBetween   = "%s between %s and %s"
+	summaryNotNull   = "%s is not null"
+	summaryNull      = "%s is null"
+	summaryAnd       = " and "
+	summaryOr        = " or "
 )
 
 // DocStore is a non-SQL backend behind the same builder: MongoDB and Qdrant
@@ -45,7 +118,7 @@ type DuplicateKeyError struct {
 }
 
 func (e *DuplicateKeyError) Error() string {
-	return fmt.Sprintf("orm: duplicate %s in %s: %v", e.Key, e.Table, e.Err)
+	return fmt.Sprintf(errFmtDuplicateKey, e.Key, e.Table, e.Err)
 }
 
 func (e *DuplicateKeyError) Unwrap() error { return e.Err }
@@ -64,15 +137,15 @@ const (
 func (a Aggregate) String() string {
 	switch a {
 	case AggregateSum:
-		return "SUM"
+		return aggregateSumName
 	case AggregateAvg:
-		return "AVG"
+		return aggregateAvgName
 	case AggregateMin:
-		return "MIN"
+		return aggregateMinName
 	case AggregateMax:
-		return "MAX"
+		return aggregateMaxName
 	}
-	return fmt.Sprintf("Aggregate(%d)", int(a))
+	return fmt.Sprintf(fmtUnknownAggregate, int(a))
 }
 
 func (a Aggregate) build(b *SQL, e AnyExpr) {
@@ -124,31 +197,31 @@ func (q Query[M, K]) plan() (Plan, error) {
 	notSupported := func(what string) (Plan, error) {
 		return Plan{}, &ErrNotTranslatable{Reason: what}
 	}
-	if len(q.joins) > 0 {
-		return notSupported("joins")
+	if len(q.joins) > emptyLen {
+		return notSupported(reasonJoins)
 	}
-	if len(q.groups) > 0 || len(q.having) > 0 {
-		return notSupported("groupBy / having")
+	if len(q.groups) > emptyLen || len(q.having) > emptyLen {
+		return notSupported(reasonGroupBy)
 	}
-	if len(q.unions) > 0 {
-		return notSupported("unions")
+	if len(q.unions) > emptyLen {
+		return notSupported(reasonUnions)
 	}
 	if q.distinct {
-		return notSupported("distinct")
+		return notSupported(reasonDistinct)
 	}
 	if q.lock.mode != NoLock {
-		return notSupported("row locks")
+		return notSupported(reasonRowLocks)
 	}
-	if len(q.extras) > 0 {
-		return notSupported("addSelect aggregates (withCount and friends)")
+	if len(q.extras) > emptyLen {
+		return notSupported(reasonExtras)
 	}
 	if q.perParent != nil {
-		return notSupported("a Limit or Offset per parent in an eager load")
+		return notSupported(reasonPerParent)
 	}
-	if len(q.where) > 0 {
+	if len(q.where) > emptyLen {
 		ir := And(q.where...).ir
 		if ir == nil {
-			return notSupported("a raw or SQL-specific condition (whereRaw, whereExists, subqueries)")
+			return notSupported(reasonRawCondition)
 		}
 		if err := checkSameTable(ir, q.table.Name); err != nil {
 			return Plan{}, err
@@ -159,13 +232,13 @@ func (q Query[M, K]) plan() (Plan, error) {
 		switch {
 		case o.vec != nil:
 			if p.Vector != nil {
-				return notSupported("more than one vector order")
+				return notSupported(reasonVectorOrders)
 			}
 			p.Vector = o.vec
 		case o.col != nil:
 			p.Orders = append(p.Orders, PlanOrder{Column: o.col.Name(), Desc: o.desc, Nulls: o.nulls})
 		default:
-			return notSupported("orderByRaw or ordering by an expression")
+			return notSupported(reasonExprOrder)
 		}
 	}
 	for _, c := range q.selects {
@@ -178,7 +251,7 @@ func (q Query[M, K]) plan() (Plan, error) {
 func (q Query[M, K]) planOf(method string) (Plan, error) {
 	p, err := q.plan()
 	if err != nil {
-		return p, fmt.Errorf("orm: %s on %s: %w", method, q.table.Name, err)
+		return p, fmt.Errorf(errFmtMethodOnTable, method, q.table.Name, err)
 	}
 	return p, nil
 }
@@ -188,17 +261,17 @@ func (q Query[M, K]) findDocs(ctx context.Context) ([]M, error) {
 	if err != nil || !ok {
 		return nil, err
 	}
-	p, err := q.planOf("query")
+	p, err := q.planOf(docOpQuery)
 	if err != nil {
 		return nil, err
 	}
 	start := time.Now()
 	docs, err := ds.FindDocs(ctx, p)
-	emitDoc(q.connName(), "find", p, time.Since(start), err)
+	emitDoc(q.connName(), docOpFind, p, time.Since(start), err)
 	if err != nil {
 		return nil, err
 	}
-	models := make([]M, 0, len(docs))
+	models := make([]M, emptyLen, len(docs))
 	for _, doc := range docs {
 		m, err := hydrate(q.table, doc)
 		if err != nil {
@@ -216,15 +289,15 @@ func (q Query[M, K]) findDocs(ctx context.Context) ([]M, error) {
 func (q Query[M, K]) countDocs(ctx context.Context) (int64, bool, error) {
 	ds, ok, err := q.docstore(ctx)
 	if err != nil || !ok {
-		return 0, false, err
+		return noCount, false, err
 	}
-	p, err := q.planOf("count")
+	p, err := q.planOf(docOpCount)
 	if err != nil {
-		return 0, true, err
+		return noCount, true, err
 	}
 	start := time.Now()
 	n, err := ds.CountDocs(ctx, p)
-	emitDoc(q.connName(), "count", p, time.Since(start), err)
+	emitDoc(q.connName(), docOpCount, p, time.Since(start), err)
 	return n, true, err
 }
 
@@ -232,13 +305,13 @@ func aggregateDocs[V any](ctx context.Context, ds DocStore, conn string, p Plan,
 	var zero V
 	start := time.Now()
 	raw, err := ds.AggregateDocs(ctx, p, fn, column)
-	emitDoc(conn, strings.ToLower(fn.String())+" "+column+" of", p, time.Since(start), err)
+	emitDoc(conn, strings.ToLower(fn.String())+summarySeparator+column+summaryOf, p, time.Since(start), err)
 	if err != nil {
-		return zero, fmt.Errorf("orm: %s of %s on %s: %w", fn, column, p.Table, err)
+		return zero, fmt.Errorf(errFmtAggregate, fn, column, p.Table, err)
 	}
 	var v *V
 	if err := (nullable{&v}).Scan(raw); err != nil {
-		return zero, fmt.Errorf("orm: %s of %s on %s: %w", fn, column, p.Table, err)
+		return zero, fmt.Errorf(errFmtAggregate, fn, column, p.Table, err)
 	}
 	return aggregated(fn, v, p.Table)
 }
@@ -253,8 +326,8 @@ func (q Query[M, K]) docMaps(method string, models []*M) ([]map[string]any, erro
 				doc[c] = v
 			}
 		}
-		if t.PrimaryKey != "" && t.KeyType == KeyAutoIncrement && isZero(t.key(m)) {
-			return nil, fmt.Errorf("orm: %s: %s needs a uuid, ulid or manual key on a document store", method, t.Name)
+		if t.PrimaryKey != noKey && t.KeyType == KeyAutoIncrement && isZero(t.key(m)) {
+			return nil, fmt.Errorf(errFmtNeedsDocKey, method, t.Name)
 		}
 		docs[i] = doc
 	}
@@ -275,7 +348,7 @@ func (q Query[M, K]) writeDocs(ctx context.Context, method string, models []*M) 
 	}
 	start := time.Now()
 	err = ds.InsertDocs(ctx, q.table.Name, q.table.PrimaryKey, docs)
-	emitDocRaw(q.connName(), fmt.Sprintf("insert %s (%d documents)", q.table.Name, len(docs)), time.Since(start), err)
+	emitDocRaw(q.connName(), fmt.Sprintf(fmtInsertSummary, q.table.Name, len(docs)), time.Since(start), err)
 	return err
 }
 
@@ -288,7 +361,7 @@ func insertOrIgnoreDocs(ctx context.Context, ds DocStore, table, docKeyCol strin
 	key := func(d map[string]any) (string, bool) {
 		for _, k := range keys {
 			if _, ok := d[k]; !ok {
-				return "", false
+				return noDocKey, false
 			}
 		}
 		return docKey(keys, d), true
@@ -300,7 +373,7 @@ func insertOrIgnoreDocs(ctx context.Context, ds DocStore, table, docKeyCol strin
 		}
 	}
 	taken := map[string]bool{}
-	if len(keyed) > 0 {
+	if len(keyed) > emptyLen {
 		parts := make([]Node, len(keys))
 		for i, k := range keys {
 			vals := make([]any, len(keyed))
@@ -332,11 +405,11 @@ func docKey(keys []string, doc map[string]any) string {
 func (q Query[M, K]) updateDocs(ctx context.Context, sets []colSet) (int64, bool, error) {
 	ds, ok, err := q.docstore(ctx)
 	if err != nil || !ok {
-		return 0, false, err
+		return noCount, false, err
 	}
-	p, err := q.planOf("update")
+	p, err := q.planOf(docOpUpdate)
 	if err != nil {
-		return 0, true, err
+		return noCount, true, err
 	}
 	n, err := updateDocs(ctx, ds, q.connName(), p, sets)
 	return n, true, err
@@ -344,50 +417,50 @@ func (q Query[M, K]) updateDocs(ctx context.Context, sets []colSet) (int64, bool
 
 func updateDocs(ctx context.Context, ds DocStore, conn string, p Plan, sets []colSet) (int64, error) {
 	if err := writable(ctx); err != nil {
-		return 0, err
+		return noCount, err
 	}
 	u, err := docUpdate(sets)
 	if err != nil {
-		return 0, fmt.Errorf("orm: update on %s: %w", p.Table, err)
+		return noCount, fmt.Errorf(errFmtMethodOnTable, docOpUpdate, p.Table, err)
 	}
 	if p, err = mutationPlan(ctx, ds, conn, p); err != nil {
-		return 0, fmt.Errorf("orm: update on %s: %w", p.Table, err)
+		return noCount, fmt.Errorf(errFmtMethodOnTable, docOpUpdate, p.Table, err)
 	}
 	start := time.Now()
 	n, err := ds.UpdateDocs(ctx, p, u)
-	emitDoc(conn, "update", p, time.Since(start), err)
+	emitDoc(conn, docOpUpdate, p, time.Since(start), err)
 	return n, err
 }
 
 func deleteDocs(ctx context.Context, ds DocStore, conn string, p Plan) (int64, error) {
 	if err := writable(ctx); err != nil {
-		return 0, err
+		return noCount, err
 	}
 	p, err := mutationPlan(ctx, ds, conn, p)
 	if err != nil {
-		return 0, fmt.Errorf("orm: delete on %s: %w", p.Table, err)
+		return noCount, fmt.Errorf(errFmtMethodOnTable, docOpDelete, p.Table, err)
 	}
 	start := time.Now()
 	n, err := ds.DeleteDocs(ctx, p)
-	emitDoc(conn, "delete", p, time.Since(start), err)
+	emitDoc(conn, docOpDelete, p, time.Since(start), err)
 	return n, err
 }
 
 // mutationPlan resolves a limited or offset mutation to the keys of the
 // documents it selects, since stores update and delete every match.
 func mutationPlan(ctx context.Context, ds DocStore, conn string, p Plan) (Plan, error) {
-	if p.Limit == 0 && p.Offset == 0 {
+	if p.Limit == noLimit && p.Offset == noOffset {
 		p.Orders = nil
 		return p, nil
 	}
 	key := p.Key
-	if key == "" {
-		return p, errors.New("a limited update or delete needs a key column")
+	if key == noKey {
+		return p, errors.New(errLimitedNeedsKey)
 	}
 	p.Columns = []string{key}
 	start := time.Now()
 	docs, err := ds.FindDocs(ctx, p)
-	emitDoc(conn, "find keys", p, time.Since(start), err)
+	emitDoc(conn, docOpFindKeys, p, time.Since(start), err)
 	if err != nil {
 		return p, err
 	}
@@ -407,7 +480,7 @@ func docUpdate(sets []colSet) (DocUpdate, error) {
 		case s.inc != nil:
 			u.Inc[s.col] = s.inc
 		case s.expr != nil:
-			return DocUpdate{}, &ErrNotTranslatable{Reason: "an expression assigned to " + s.col}
+			return DocUpdate{}, &ErrNotTranslatable{Reason: reasonExprAssigned + s.col}
 		default:
 			u.Set[s.col] = s.raw
 		}
@@ -421,7 +494,7 @@ func docFields(sets []colSet) (map[string]any, error) {
 	fields := make(map[string]any, len(sets))
 	for _, s := range sets {
 		if s.expr != nil {
-			return nil, &ErrNotTranslatable{Reason: "an expression inserted into " + s.col}
+			return nil, &ErrNotTranslatable{Reason: reasonExprInserted + s.col}
 		}
 		fields[s.col] = s.raw
 	}
@@ -431,11 +504,11 @@ func docFields(sets []colSet) (map[string]any, error) {
 func (q Query[M, K]) deleteDocs(ctx context.Context) (int64, bool, error) {
 	ds, ok, err := q.docstore(ctx)
 	if err != nil || !ok {
-		return 0, false, err
+		return noCount, false, err
 	}
-	p, err := q.planOf("delete")
+	p, err := q.planOf(docOpDelete)
 	if err != nil {
-		return 0, true, err
+		return noCount, true, err
 	}
 	n, err := deleteDocs(ctx, ds, q.connName(), p)
 	return n, true, err
@@ -444,23 +517,23 @@ func (q Query[M, K]) deleteDocs(ctx context.Context) (int64, bool, error) {
 // checkSameTable rejects conditions on other tables' columns (joins),
 // which document stores cannot evaluate.
 func checkSameTable(n Node, table string) error {
-	foreign := func(t string) bool { return t != "" && t != table }
+	foreign := func(t string) bool { return t != noTable && t != table }
 	switch c := n.(type) {
 	case Field:
 		if foreign(c.Table) {
-			return &ErrNotTranslatable{Reason: "conditions on a column of " + c.Table}
+			return &ErrNotTranslatable{Reason: reasonForeignColumn + c.Table}
 		}
 	case List:
 		if foreign(c.Table) {
-			return &ErrNotTranslatable{Reason: "conditions on a column of " + c.Table}
+			return &ErrNotTranslatable{Reason: reasonForeignColumn + c.Table}
 		}
 	case Range:
 		if foreign(c.Table) {
-			return &ErrNotTranslatable{Reason: "conditions on a column of " + c.Table}
+			return &ErrNotTranslatable{Reason: reasonForeignColumn + c.Table}
 		}
 	case NullTest:
 		if foreign(c.Table) {
-			return &ErrNotTranslatable{Reason: "conditions on a column of " + c.Table}
+			return &ErrNotTranslatable{Reason: reasonForeignColumn + c.Table}
 		}
 	case Composite:
 		for _, part := range c.Parts {
@@ -486,7 +559,7 @@ func hydrate[M any, K comparable](t *Table[M, K], doc map[string]any) (M, error)
 			continue
 		}
 		if err := (nullable{t.Field(&m, i)}).Scan(v); err != nil {
-			return m, fmt.Errorf("orm: hydrating %s.%s: %w", t.Name, c, err)
+			return m, fmt.Errorf(errFmtHydrating, t.Name, c, err)
 		}
 	}
 	return m, nil
@@ -508,28 +581,28 @@ func emitDocRaw(conn, summary string, d time.Duration, err error) {
 func planSummary(op string, p Plan) string {
 	var b strings.Builder
 	b.WriteString(op)
-	b.WriteString(" ")
+	b.WriteString(summarySeparator)
 	b.WriteString(p.Table)
 	if p.Where != nil {
-		b.WriteString(" where ")
+		b.WriteString(summaryWhere)
 		writeNode(&b, p.Where)
 	}
 	if p.Vector != nil {
-		b.WriteString(" nearest ")
+		b.WriteString(summaryNearest)
 		b.WriteString(p.Vector.Column)
 	}
 	for _, o := range p.Orders {
-		b.WriteString(" order by ")
+		b.WriteString(summaryOrderBy)
 		b.WriteString(o.Column)
 		if o.Desc {
-			b.WriteString(" desc")
+			b.WriteString(summaryDesc)
 		}
 	}
-	if p.Limit > 0 {
-		fmt.Fprintf(&b, " limit %d", p.Limit)
+	if p.Limit > noLimit {
+		fmt.Fprintf(&b, summaryLimit, p.Limit)
 	}
-	if p.Offset > 0 {
-		fmt.Fprintf(&b, " offset %d", p.Offset)
+	if p.Offset > noOffset {
+		fmt.Fprintf(&b, summaryOffset, p.Offset)
 	}
 	return b.String()
 }
@@ -537,40 +610,40 @@ func planSummary(op string, p Plan) string {
 func writeNode(b *strings.Builder, n Node) {
 	switch c := n.(type) {
 	case Field:
-		fmt.Fprintf(b, "%s %s %s", c.Column, strings.ToLower(c.Op), fmt.Sprint(c.Value))
+		fmt.Fprintf(b, summaryField, c.Column, strings.ToLower(c.Op), fmt.Sprint(c.Value))
 	case List:
 		if c.Not {
-			b.WriteString("not ")
+			b.WriteString(summaryNot)
 		}
-		fmt.Fprintf(b, "%s in [%s]", c.Column, joinValues(c.Values))
+		fmt.Fprintf(b, summaryIn, c.Column, joinValues(c.Values))
 	case Range:
 		if c.Not {
-			b.WriteString("not ")
+			b.WriteString(summaryNot)
 		}
-		fmt.Fprintf(b, "%s between %s and %s", c.Column, fmt.Sprint(c.Lo), fmt.Sprint(c.Hi))
+		fmt.Fprintf(b, summaryBetween, c.Column, fmt.Sprint(c.Lo), fmt.Sprint(c.Hi))
 	case NullTest:
 		if c.Not {
-			fmt.Fprintf(b, "%s is not null", c.Column)
+			fmt.Fprintf(b, summaryNotNull, c.Column)
 		} else {
-			fmt.Fprintf(b, "%s is null", c.Column)
+			fmt.Fprintf(b, summaryNull, c.Column)
 		}
 	case Composite:
-		sep := " and "
+		sep := summaryAnd
 		if c.Or {
-			sep = " or "
+			sep = summaryOr
 		}
 		for i, p := range c.Parts {
-			if i > 0 {
+			if i > firstIndex {
 				b.WriteString(sep)
 			}
-			b.WriteString("(")
+			b.WriteString(sqltext.OpenParen)
 			writeNode(b, p)
-			b.WriteString(")")
+			b.WriteString(sqltext.CloseParen)
 		}
 	case Negate:
-		b.WriteString("not (")
+		b.WriteString(summaryNot + sqltext.OpenParen)
 		writeNode(b, c.Part)
-		b.WriteString(")")
+		b.WriteString(sqltext.CloseParen)
 	}
 }
 
@@ -579,5 +652,5 @@ func joinValues(vs []any) string {
 	for i, v := range vs {
 		parts[i] = fmt.Sprint(v)
 	}
-	return strings.Join(parts, ", ")
+	return strings.Join(parts, sqltext.ListSeparator)
 }
