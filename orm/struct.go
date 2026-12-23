@@ -274,11 +274,7 @@ func (r RowQuery) orWhere(f frag, node Node) RowQuery {
 	}
 	first := r.where
 	r.where = []frag{func(b *SQL) {
-		b.Write("(")
-		writeAnd(b, first)
-		b.Write(") OR (")
-		f(b)
-		b.Write(")")
+		writeJoined(b, " OR ", []frag{func(b *SQL) { writeJoined(b, " AND ", first) }, f})
 	}}
 	if node == nil {
 		r.badNode = true
@@ -297,12 +293,20 @@ func writeFrags(b *SQL, parts []frag) {
 	}
 }
 
-func writeAnd(b *SQL, conds []frag) {
+// writeJoined joins conditions with sep, each in parentheses of its own so
+// that an OR inside one cannot take in its neighbours.
+func writeJoined(b *SQL, sep string, conds []frag) {
+	if len(conds) == 1 {
+		conds[0](b)
+		return
+	}
 	for i, c := range conds {
 		if i > 0 {
-			b.Write(" AND ")
+			b.Write(sep)
 		}
+		b.Write("(")
 		c(b)
+		b.Write(")")
 	}
 }
 
@@ -703,7 +707,7 @@ func (r RowQuery) render(b *SQL, list frag) {
 	}
 	if len(r.having) > 0 {
 		b.Write(" HAVING ")
-		writeAnd(b, r.having)
+		writeJoined(b, " AND ", r.having)
 	}
 	for i, u := range r.unions {
 		branch := u.q
@@ -739,7 +743,7 @@ func (r RowQuery) renderWhere(b *SQL) {
 		return
 	}
 	b.Write(" WHERE ")
-	writeAnd(b, r.where)
+	writeJoined(b, " AND ", r.where)
 }
 
 // read runs f on the read pool, or the write pool for a locking read.

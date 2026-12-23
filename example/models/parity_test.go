@@ -148,6 +148,33 @@ func TestReadWriteSplit(t *testing.T) {
 	eq(t, "locking row reads go to the write pool", err != nil && strings.Contains(err.Error(), "no such table"), true)
 }
 
+func TestRowQueryGroupsEachCondition(t *testing.T) {
+	setup(t)
+	anyKarma := orm.Or(Users.Karma.Gt(90), Users.Karma.Gte(0))
+	alice := Users.Name.Eq("Alice")
+	users := orm.FromTable(Users)
+
+	for what, c := range map[string]struct {
+		query orm.RowQuery
+		want  int64
+	}{
+		"typed or after a condition":  {users.WhereCond(alice, anyKarma), 1},
+		"typed or before a condition": {users.WhereCond(anyKarma, alice), 1},
+		"typed or in its own call":    {users.WhereCond(alice).WhereCond(anyKarma), 1},
+		"raw or":                      {users.WhereCond(alice).WhereRaw("karma > ? OR karma >= ?", 90, 0), 1},
+		"condition after an or":       {users.WhereCond(alice).OrWhereCond(Users.Karma.Gt(90)).Where("karma", orm.Lt, 0), 0},
+	} {
+		eq(t, what, must(c.query.Count()), c.want)
+	}
+
+	eq(t, "raw or in having", len(must(users.
+		SelectCols(Users.CountryID).
+		GroupByCols(Users.CountryID).
+		HavingCond(orm.Count[User]().Gt(2)).
+		HavingRaw("COUNT(*) = ? OR COUNT(*) > ?", 2, 0).
+		Get())), 1)
+}
+
 func TestRowQueryBuilder(t *testing.T) {
 	ctx := setup(t)
 

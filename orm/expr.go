@@ -552,9 +552,11 @@ func join[M any](sep string, conds []Cond[M]) Cond[M] {
 	case 1:
 		return conds[0]
 	}
+	frags := make([]frag, len(conds))
 	irs := make([]Node, len(conds))
 	allOK := true
 	for i, c := range conds {
+		frags[i] = c.f
 		irs[i] = c.ir
 		if c.ir == nil {
 			allOK = false
@@ -563,19 +565,7 @@ func join[M any](sep string, conds []Cond[M]) Cond[M] {
 	if allOK {
 		ir = Composite{Or: sep == " OR ", Parts: irs}
 	}
-	return Cond[M]{
-		f: func(b *SQL) {
-			for i, c := range conds {
-				if i > 0 {
-					b.Write(sep)
-				}
-				b.Write("(")
-				c.f(b)
-				b.Write(")")
-			}
-		},
-		ir: ir,
-	}
+	return Cond[M]{f: func(b *SQL) { writeJoined(b, sep, frags) }, ir: ir}
 }
 
 // ---------------------------------------------------------------------------

@@ -217,6 +217,7 @@ func assertDocLogic(t *testing.T, ctx context.Context, conn string) {
 		eq(t, conn+" "+what, must(notes.Where(c.cond).Count()), c.want)
 	}
 	eq(t, conn+" row and then or", must(rows.Where("views", orm.Gt, 1).Where("title", orm.Eq, "x").OrWhere("views", orm.Eq, 1).Count()), int64(2))
+	eq(t, conn+" row or and then where", must(rows.Where("title", orm.Eq, "x").OrWhere("views", orm.Eq, 1).Where("views", orm.Gt, 100).Count()), int64(0))
 	eq(t, conn+" row compare with nil matches nothing", must(rows.Where("title", orm.Eq, nil).Count()), int64(0))
 	eq(t, conn+" row not in skips missing", must(rows.WhereNotIn("title", "y").Count()), int64(2))
 	eq(t, conn+" row null", must(rows.WhereNull("title").Count()), int64(1))
