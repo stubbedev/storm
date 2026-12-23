@@ -532,7 +532,7 @@ const (
 		WHERE schema_name = current_schema() AND column_default LIKE 'nextval(''%'')' ORDER BY table_name, column_index`
 	duckdbNextvalOpen  = sqlNextval + sqltext.OpenParen + string(sqltext.SingleQuote)
 	duckdbNextvalClose = string(sqltext.SingleQuote) + sqltext.CloseParen
-	sqlDropSequence    = "DROP SEQUENCE " + sqlIfExists
+	duckdbDropSequence = "DROP SEQUENCE IF EXISTS "
 )
 
 // duckdbSequenceDrops returns DROP SEQUENCE statements for the sequences
@@ -549,7 +549,7 @@ func (x session) duckdbSequenceDrops(ctx context.Context, tables []string) ([]st
 				return nil
 			}
 			seq := strings.ReplaceAll(strings.TrimSuffix(strings.TrimPrefix(def, duckdbNextvalOpen), duckdbNextvalClose), sqltext.EscapedSingleQuote, string(sqltext.SingleQuote))
-			stmts = append(stmts, sqlDropSequence+seq)
+			stmts = append(stmts, duckdbDropSequence+seq)
 			return nil
 		})
 	return stmts, err
@@ -685,11 +685,11 @@ func (x session) postgresOwnedRenames(ctx context.Context, from, to string) ([]s
 		switch {
 		case !ok:
 		case kind == pgOwnedSequence:
-			stmts = append(stmts, sqlAlterSequence+x.g.quote(name)+sqlRenameTo+x.g.quote(renamed))
+			stmts = append(stmts, sqlAlterSequence+x.g.quote(name)+pgRenameTo+x.g.quote(renamed))
 		case kind == pgOwnedIndex:
-			stmts = append(stmts, sqlAlterIndex+x.g.quote(name)+sqlRenameTo+x.g.quote(renamed))
+			stmts = append(stmts, sqlAlterIndex+x.g.quote(name)+pgRenameTo+x.g.quote(renamed))
 		default:
-			stmts = append(stmts, sqltext.AlterTable+x.g.quote(to)+sqlRenameConstraint+x.g.quote(name)+sqlTo+x.g.quote(renamed))
+			stmts = append(stmts, sqltext.AlterTable+x.g.quote(to)+sqlRenameConstraint+x.g.quote(name)+pgTo+x.g.quote(renamed))
 		}
 		return nil
 	})

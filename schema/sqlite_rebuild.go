@@ -40,6 +40,15 @@ const (
 	sqliteRebuildPrefix     = "__temp__"
 	sqliteSequenceCopy      = ", seq FROM sqlite_sequence WHERE name = "
 	sqlSelect               = " SELECT "
+	sqliteCreateTable       = "CREATE TABLE "
+	sqliteDropTable         = "DROP TABLE "
+	sqliteRenameTo          = " RENAME TO "
+	sqliteDropIndex         = "DROP INDEX "
+	sqliteKeywordConstraint = "CONSTRAINT"
+	sqliteKeywordPrimary    = "PRIMARY"
+	sqliteKeywordForeign    = "FOREIGN"
+	sqliteKeywordCheck      = "CHECK"
+	sqliteKeywordUnique     = "UNIQUE"
 )
 
 // rebuildSQLite applies alterations SQLite's ALTER TABLE cannot express —
@@ -324,7 +333,7 @@ func (x session) sqliteOwnedRenames(ctx context.Context, from, to string) ([]str
 			if err != nil {
 				return fmt.Errorf(errFmtRenameIndex, name, from, err)
 			}
-			stmts = append(stmts, sqlDropIndex+x.g.quote(name), text)
+			stmts = append(stmts, sqliteDropIndex+x.g.quote(name), text)
 			return nil
 		})
 	return stmts, err
@@ -336,7 +345,7 @@ func autoincrementDef(def string) bool {
 
 func inlinePrimaryKey(def string) bool {
 	_, rest := splitName(def)
-	return strings.Contains(strings.ToUpper(rest), sqlPrimaryKey)
+	return strings.Contains(strings.ToUpper(rest), sqlitePrimaryKeyClause)
 }
 
 const (
@@ -455,7 +464,7 @@ func (g grammar) planSQLiteRebuild(bp *Blueprint, cmds []*command, t sqliteTable
 	case inlinePK != noValue && len(pk) > emptyLen && !slices.Equal(pk, []string{inlinePK}):
 		return nil, fmt.Errorf(errFmtInlineKey, table, strings.Join(pk, sqltext.ListSeparator), inlinePK)
 	case len(pk) > emptyLen && inlinePK == noValue:
-		defs = append(defs, sqlPrimaryKey+listOpen+g.list(pk)+sqltext.CloseParen)
+		defs = append(defs, sqlitePrimaryKeyClause+listOpen+g.list(pk)+sqltext.CloseParen)
 	}
 	for _, f := range fks {
 		def, err := g.foreign(table, f)
@@ -472,7 +481,7 @@ func (g grammar) planSQLiteRebuild(bp *Blueprint, cmds []*command, t sqliteTable
 		}
 	}
 	stmts := []string{
-		sqlCreate + sqlTable + g.quote(tmp) + listOpen + strings.Join(defs, sqltext.ListSeparator) + sqltext.CloseParen,
+		sqliteCreateTable + g.quote(tmp) + listOpen + strings.Join(defs, sqltext.ListSeparator) + sqltext.CloseParen,
 		sqltext.InsertInto + g.quote(tmp) + listOpen + strings.Join(to, sqltext.ListSeparator) + sqltext.CloseParen + sqlSelect + strings.Join(from, sqltext.ListSeparator) + sqltext.From + g.quote(table),
 	}
 	if autoinc && t.autoinc {
@@ -480,8 +489,8 @@ func (g grammar) planSQLiteRebuild(bp *Blueprint, cmds []*command, t sqliteTable
 			sqltext.ResetSQLiteSequence+g.literal(tmp),
 			sqliteSequenceInsert+g.literal(tmp)+sqliteSequenceCopy+g.literal(table))
 	}
-	stmts = append(stmts, sqlDropTable+g.quote(table))
-	rename := sqltext.AlterTable + g.quote(tmp) + sqlRenameTo + g.quote(table)
+	stmts = append(stmts, sqliteDropTable+g.quote(table))
+	rename := sqltext.AlterTable + g.quote(tmp) + sqliteRenameTo + g.quote(table)
 	if t.legacyAlter {
 		stmts = append(stmts, rename)
 	} else {
@@ -534,19 +543,19 @@ func parseCreate(create string) sqliteCreate {
 			continue
 		}
 		kind, constraint := strings.ToUpper(name), noValue
-		if kind == keywordConstraint {
+		if kind == sqliteKeywordConstraint {
 			constraint, rest = splitName(rest)
 			name, rest = splitName(rest)
 			kind = strings.ToUpper(name)
 		}
 		switch kind {
-		case keywordPrimary:
-		case keywordForeign:
+		case sqliteKeywordPrimary:
+		case sqliteKeywordForeign:
 			if constraint != noValue {
 				_, cols := splitName(rest)
 				c.fkNames[strings.Join(identifierList(cols), columnSeparator)] = constraint
 			}
-		case keywordCheck, keywordUnique:
+		case sqliteKeywordCheck, sqliteKeywordUnique:
 			c.constraints = append(c.constraints, part)
 		default:
 			c.defs[name] = part

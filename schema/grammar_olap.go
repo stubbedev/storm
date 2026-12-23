@@ -16,9 +16,29 @@ var settingName = regexp.MustCompile(settingNameExpr)
 
 const (
 	duckdbUnsignedPrefix = "u"
+	duckdbVarchar        = "varchar"
+	duckdbChar           = "char"
+	duckdbText           = "text"
+	duckdbTinyint        = "tinyint"
+	duckdbSmallint       = "smallint"
+	duckdbInteger        = "integer"
+	duckdbBigint         = "bigint"
+	duckdbBoolean        = "boolean"
+	duckdbDecimal        = "decimal"
 	duckdbReal           = "real"
+	duckdbDouble         = "double"
+	duckdbFloat          = "float"
+	duckdbDate           = "date"
+	duckdbTime           = "time"
 	duckdbTimeTz         = "timetz"
+	duckdbTimestamp      = "timestamp"
 	duckdbTimestampTz    = "timestamptz"
+	duckdbJSON           = "json"
+	duckdbBlob           = "blob"
+	duckdbUUID           = "uuid"
+	duckdbDefaultVarchar = "varchar(255)"
+	duckdbEnum           = "enum"
+	duckdbGeometry       = "geometry"
 	reasonSetDuckDB      = "SET is a MySQL type; use Enum or a list column"
 )
 
@@ -30,53 +50,53 @@ func (g grammar) duckdbType(c *Column) (string, error) {
 	n := strconv.Itoa
 	switch c.Type {
 	case TypeString:
-		return sqlCall(sqlVarchar, n(c.Length)), nil
+		return sqlCall(duckdbVarchar, n(c.Length)), nil
 	case TypeChar:
-		return sqlCall(sqlChar, n(c.Length)), nil
+		return sqlCall(duckdbChar, n(c.Length)), nil
 	case TypeTinyText, TypeText, TypeMediumText, TypeLongText:
-		return sqlText, nil
+		return duckdbText, nil
 	case TypeTinyInteger, TypeSmallInteger, TypeMediumInteger, TypeInteger, TypeBigInteger:
 		unsigned := map[bool]string{true: duckdbUnsignedPrefix, false: noSQL}[c.IsUnsigned]
 		return unsigned + map[string]string{
-			TypeTinyInteger: sqlTinyint, TypeSmallInteger: sqlSmallint, TypeMediumInteger: sqlInteger,
-			TypeInteger: sqlInteger, TypeBigInteger: sqlBigint,
+			TypeTinyInteger: duckdbTinyint, TypeSmallInteger: duckdbSmallint, TypeMediumInteger: duckdbInteger,
+			TypeInteger: duckdbInteger, TypeBigInteger: duckdbBigint,
 		}[c.Type], nil
 	case TypeBoolean:
-		return sqlBoolean, nil
+		return duckdbBoolean, nil
 	case TypeDecimal:
-		return sqlCall(sqlDecimal, n(c.Precision), n(c.Scale)), nil
+		return sqlCall(duckdbDecimal, n(c.Precision), n(c.Scale)), nil
 	case TypeFloat:
-		return floatType(c, duckdbReal, sqlDouble), nil
+		return floatType(c, duckdbReal, duckdbDouble), nil
 	case TypeDouble:
-		return sqlDouble, nil
+		return duckdbDouble, nil
 	case TypeDate:
-		return sqlDate, nil
+		return duckdbDate, nil
 	case TypeTime:
-		return sqlTime, nil
+		return duckdbTime, nil
 	case TypeTimeTz:
 		return duckdbTimeTz, nil
 	case TypeDateTime, TypeTimestamp:
-		return sqlTimestamp, nil
+		return duckdbTimestamp, nil
 	case TypeDateTimeTz, TypeTimestampTz:
 		return duckdbTimestampTz, nil
 	case TypeYear:
-		return sqlInteger, nil
+		return duckdbInteger, nil
 	case TypeJSON, TypeJSONB:
-		return sqlJSON, nil
+		return duckdbJSON, nil
 	case TypeBinary:
-		return sqlBlob, nil
+		return duckdbBlob, nil
 	case TypeUUID:
-		return sqlUUID, nil
+		return duckdbUUID, nil
 	case TypeULID, TypeIPAddress, TypeMACAddress:
-		return sqlDefaultVarchar, nil
+		return duckdbDefaultVarchar, nil
 	case TypeEnum:
-		return sqlCall(sqlEnum, g.literals(c.Allowed)), nil
+		return sqlCall(duckdbEnum, g.literals(c.Allowed)), nil
 	case TypeSet:
 		return noSQL, g.unsupported(c.bp.table, opCreateSetColumn+c.Name, reasonSetDuckDB)
 	case TypeGeometry, TypeGeography:
-		return sqlGeometry, nil
+		return duckdbGeometry, nil
 	case TypeVector:
-		return sqlFloat + string(sqltext.OpenBracket) + n(c.Length) + string(sqltext.CloseBracket), nil
+		return duckdbFloat + string(sqltext.OpenBracket) + n(c.Length) + string(sqltext.CloseBracket), nil
 	}
 	return noSQL, g.unknownType(c)
 }
@@ -110,6 +130,13 @@ const (
 	clickhouseIPv6            = "IPv6"
 	clickhouseArray           = "Array"
 	clickhouseNullable        = "Nullable"
+	clickhouseDefault         = " DEFAULT "
+	clickhouseComment         = " COMMENT "
+	clickhouseIndexKeyword    = "INDEX "
+	clickhouseIndexType       = " TYPE "
+	clickhouseTableEngine     = " ENGINE = "
+	clickhousePrimaryKey      = "PRIMARY KEY"
+	clickhouseAdd             = " ADD "
 	opCreateAutoIncrementing  = "create auto-incrementing column "
 	opCreateNullableVector    = "create nullable vector column "
 	reasonClickHouseKeysOpen  = "ClickHouse does not generate integer keys; use a uuid, ulid or manual key, e.g. UnsignedBigInteger(\""
@@ -242,10 +269,10 @@ func (g grammar) clickhouseColumn(c *Column) (string, error) {
 	case c.VirtualExpr != noValue:
 		s += clickhouseAlias + c.VirtualExpr
 	case c.HasDefault:
-		s += sqlDefault + g.defaultValue(c)
+		s += clickhouseDefault + g.defaultValue(c)
 	}
 	if c.CommentText != noValue {
-		s += sqlComment + g.literal(c.CommentText)
+		s += clickhouseComment + g.literal(c.CommentText)
 	}
 	return s, nil
 }
@@ -278,7 +305,7 @@ func (g grammar) clickhouseIndex(table string, cmd *command) (string, error) {
 	case len(cmd.columns) > singleColumn:
 		expr = sqltext.OpenParen + expr + sqltext.CloseParen
 	}
-	return sqlIndex + g.quote(cmd.index.IndexName) + sqltext.Space + expr + sqlType + cmp.Or(cmd.index.Algo, clickhouseBloomFilter) + clickhouseGranularity, nil
+	return clickhouseIndexKeyword + g.quote(cmd.index.IndexName) + sqltext.Space + expr + clickhouseIndexType + cmp.Or(cmd.index.Algo, clickhouseBloomFilter) + clickhouseGranularity, nil
 }
 
 func (g grammar) clickhouseKey(columns []string) string {
@@ -315,7 +342,7 @@ func (g grammar) clickhouseStorage(bp *Blueprint, primary []string) (string, err
 	engineName := cmp.Or(bp.engine, clickhouseMergeTree)
 	family, _, _ := strings.Cut(engineName, sqltext.OpenParen)
 	o := bp.sorting
-	s := tableEngine + engineName
+	s := clickhouseTableEngine + engineName
 	if !strings.HasSuffix(strings.TrimSpace(family), clickhouseMergeTree) {
 		if len(o.orderBy) > emptyLen || o.unsorted || o.partitionBy != noValue || o.ttl != noValue || primary != nil {
 			return noSQL, g.unsupported(bp.table, opDeclareKeys, opEngine+engineName+opNotMergeTree)
@@ -333,7 +360,7 @@ func (g grammar) clickhouseStorage(bp *Blueprint, primary []string) (string, err
 					reasonPrimaryKeyPrefix)
 			}
 			if primary != nil && len(primary) < len(o.orderBy) {
-				s += sqltext.Space + sqlPrimaryKey + sqltext.Space + g.clickhouseKey(primary)
+				s += sqltext.Space + clickhousePrimaryKey + sqltext.Space + g.clickhouseKey(primary)
 			}
 		case primary != nil:
 			s += sqltext.OrderBy + g.clickhouseKey(primary)
@@ -358,7 +385,7 @@ func (g grammar) clickhouseStorage(bp *Blueprint, primary []string) (string, err
 		s += clickhouseSettings + strings.Join(parts, sqltext.ListSeparator)
 	}
 	if bp.comment != noValue {
-		s += sqlComment + g.literal(bp.comment)
+		s += clickhouseComment + g.literal(bp.comment)
 	}
 	return s, nil
 }

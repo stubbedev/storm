@@ -284,55 +284,121 @@ func identity(c *Column) bool {
 	return c.Identity != noValue || c.IsAutoIncrement && c.StartingValue != noStartingValue
 }
 
+const sqlGeometry = "geometry"
+
 const (
-	sqlVarchar         = "varchar"
-	sqlChar            = "char"
-	sqlText            = "text"
-	sqlTinyText        = "tinytext"
-	sqlMediumText      = "mediumtext"
-	sqlLongText        = "longtext"
-	sqlInteger         = "integer"
-	sqlInt             = "int"
-	sqlTinyint         = "tinyint"
-	sqlSmallint        = "smallint"
-	sqlMediumint       = "mediumint"
-	sqlBigint          = "bigint"
-	sqlSmallserial     = "smallserial"
-	sqlSerial          = "serial"
-	sqlBigserial       = "bigserial"
-	sqlBoolean         = "boolean"
-	sqlNumeric         = "numeric"
-	sqlDecimal         = "decimal"
-	sqlFloat           = "float"
-	sqlDouble          = "double"
-	sqlDoublePrecision = "double precision"
-	sqlDate            = "date"
-	sqlTime            = "time"
-	sqlDatetime        = "datetime"
-	sqlTimestamp       = "timestamp"
-	sqlYear            = "year"
-	sqlJSON            = "json"
-	sqlJSONB           = "jsonb"
-	sqlBlob            = "blob"
-	sqlBytea           = "bytea"
-	sqlUUID            = "uuid"
-	sqlInet            = "inet"
-	sqlMacaddr         = "macaddr"
-	sqlEnum            = "enum"
-	sqlSet             = "set"
-	sqlVector          = "vector"
-	sqlGeometry        = "geometry"
-	sqlGeography       = "geography"
-	sqlDefaultVarchar  = "varchar(255)"
-	sqlBoolTinyint     = "tinyint(1)"
-	sqlUUIDChar        = "char(36)"
-	sqlULIDChar        = "char(26)"
-	sqlIPVarchar       = "varchar(45)"
-	sqlMACVarchar      = "varchar(17)"
-	withoutTimeZone    = " without time zone"
-	withTimeZone       = " with time zone"
-	mariadbSRID        = " ref_system_id="
-	mysqlSRID          = " srid "
+	sqliteVarchar           = "varchar"
+	sqliteText              = "text"
+	sqliteInteger           = "integer"
+	sqliteBoolTinyint       = "tinyint(1)"
+	sqliteNumeric           = "numeric"
+	sqliteFloat             = "float"
+	sqliteDouble            = "double"
+	sqliteDate              = "date"
+	sqliteTime              = "time"
+	sqliteDatetime          = "datetime"
+	sqliteBlob              = "blob"
+	sqliteGeneratedAlwaysAs = " GENERATED ALWAYS AS ("
+	sqliteCollate           = " COLLATE "
+	sqlitePrimaryKeyClause  = "PRIMARY KEY"
+)
+
+const (
+	pgVarchar           = "varchar"
+	pgChar              = "char"
+	pgDefaultVarchar    = "varchar(255)"
+	pgText              = "text"
+	pgSmallint          = "smallint"
+	pgSmallserial       = "smallserial"
+	pgInteger           = "integer"
+	pgSerial            = "serial"
+	pgBigint            = "bigint"
+	pgBigserial         = "bigserial"
+	pgBoolean           = "boolean"
+	pgDecimal           = "decimal"
+	pgFloat             = "float"
+	pgDoublePrecision   = "double precision"
+	pgDate              = "date"
+	pgTime              = "time"
+	pgTimestamp         = "timestamp"
+	pgWithoutTimeZone   = " without time zone"
+	pgWithTimeZone      = " with time zone"
+	pgJSON              = "json"
+	pgJSONB             = "jsonb"
+	pgBytea             = "bytea"
+	pgUUID              = "uuid"
+	pgULIDChar          = "char(26)"
+	pgInet              = "inet"
+	pgMacaddr           = "macaddr"
+	pgVector            = "vector"
+	pgGeometry          = "geometry"
+	pgGeography         = "geography"
+	pgGeneratedAlwaysAs = " GENERATED ALWAYS AS ("
+	pgCollate           = " COLLATE "
+	pgStartWith         = "START WITH "
+	pgIfExists          = "IF EXISTS "
+	pgDropConstraint    = " DROP CONSTRAINT "
+	pgDropDefault       = " DROP DEFAULT"
+	pgAlterType         = " TYPE "
+	pgUsing             = " USING "
+	pgAdd               = " ADD "
+	pgTo                = " TO "
+	pgRenameTo          = " RENAME TO "
+	pgCreate            = "CREATE "
+	pgIndex             = "INDEX "
+)
+
+const (
+	mysqlVarchar     = "varchar"
+	mysqlChar        = "char"
+	mysqlTinyText    = "tinytext"
+	mysqlText        = "text"
+	mysqlMediumText  = "mediumtext"
+	mysqlLongText    = "longtext"
+	mysqlTinyint     = "tinyint"
+	mysqlSmallint    = "smallint"
+	mysqlMediumint   = "mediumint"
+	mysqlInt         = "int"
+	mysqlBigint      = "bigint"
+	mysqlBoolTinyint = "tinyint(1)"
+	mysqlDecimal     = "decimal"
+	mysqlFloat       = "float"
+	mysqlDouble      = "double"
+	mysqlDate        = "date"
+	mysqlTime        = "time"
+	mysqlDatetime    = "datetime"
+	mysqlTimestamp   = "timestamp"
+	mysqlYear        = "year"
+	mysqlJSON        = "json"
+	mysqlBlob        = "blob"
+	mysqlUUIDChar    = "char(36)"
+	mysqlULIDChar    = "char(26)"
+	mysqlIPVarchar   = "varchar(45)"
+	mysqlMACVarchar  = "varchar(17)"
+	mysqlEnum        = "enum"
+	mysqlSet         = "set"
+	mysqlVector      = "vector"
+	mariadbSRID      = " ref_system_id="
+	mysqlSRID        = " srid "
+	mysqlCollate     = " COLLATE "
+	mysqlComment     = " COMMENT "
+	mysqlTableEngine = " ENGINE = "
+	mysqlTo          = " TO "
+	mysqlIndex       = "INDEX "
+	mysqlUsing       = " USING "
+	mysqlCreate      = "CREATE "
+)
+
+const (
+	duckdbCollate        = " COLLATE "
+	duckdbDefault        = " DEFAULT "
+	duckdbStartWith      = "START WITH "
+	duckdbCreateSequence = "CREATE SEQUENCE IF NOT EXISTS "
+	duckdbAddColumn      = " ADD COLUMN "
+	duckdbAlterColumn    = " ALTER COLUMN "
+	duckdbSetNotNull     = " SET NOT NULL"
+	duckdbAlterType      = " TYPE "
+	duckdbDropDefault    = " DROP DEFAULT"
 )
 
 func (g grammar) typeOf(c *Column) (string, error) {
@@ -357,77 +423,77 @@ func (g grammar) typeOf(c *Column) (string, error) {
 	}
 	switch c.Type {
 	case TypeString:
-		return g.pick(sqlVarchar, sqlCall(sqlVarchar, n(c.Length)), sqlCall(sqlVarchar, n(c.Length))), nil
+		return g.pick(sqliteVarchar, sqlCall(pgVarchar, n(c.Length)), sqlCall(mysqlVarchar, n(c.Length))), nil
 	case TypeChar:
-		return g.pick(sqlVarchar, sqlCall(sqlChar, n(c.Length)), sqlCall(sqlChar, n(c.Length))), nil
+		return g.pick(sqliteVarchar, sqlCall(pgChar, n(c.Length)), sqlCall(mysqlChar, n(c.Length))), nil
 	case TypeTinyText:
-		return g.pick(sqlText, sqlDefaultVarchar, sqlTinyText), nil
+		return g.pick(sqliteText, pgDefaultVarchar, mysqlTinyText), nil
 	case TypeText:
-		return sqlText, nil
+		return g.pick(sqliteText, pgText, mysqlText), nil
 	case TypeMediumText:
-		return g.pick(sqlText, sqlText, sqlMediumText), nil
+		return g.pick(sqliteText, pgText, mysqlMediumText), nil
 	case TypeLongText:
-		return g.pick(sqlText, sqlText, sqlLongText), nil
+		return g.pick(sqliteText, pgText, mysqlLongText), nil
 	case TypeTinyInteger:
-		return g.pick(sqlInteger, pgInt(sqlSmallint, sqlSmallserial), sqlTinyint), nil
+		return g.pick(sqliteInteger, pgInt(pgSmallint, pgSmallserial), mysqlTinyint), nil
 	case TypeSmallInteger:
-		return g.pick(sqlInteger, pgInt(sqlSmallint, sqlSmallserial), sqlSmallint), nil
+		return g.pick(sqliteInteger, pgInt(pgSmallint, pgSmallserial), mysqlSmallint), nil
 	case TypeMediumInteger:
-		return g.pick(sqlInteger, pgInt(sqlInteger, sqlSerial), sqlMediumint), nil
+		return g.pick(sqliteInteger, pgInt(pgInteger, pgSerial), mysqlMediumint), nil
 	case TypeInteger:
-		return g.pick(sqlInteger, pgInt(sqlInteger, sqlSerial), sqlInt), nil
+		return g.pick(sqliteInteger, pgInt(pgInteger, pgSerial), mysqlInt), nil
 	case TypeBigInteger:
-		return g.pick(sqlInteger, pgInt(sqlBigint, sqlBigserial), sqlBigint), nil
+		return g.pick(sqliteInteger, pgInt(pgBigint, pgBigserial), mysqlBigint), nil
 	case TypeBoolean:
-		return g.pick(sqlBoolTinyint, sqlBoolean, sqlBoolTinyint), nil
+		return g.pick(sqliteBoolTinyint, pgBoolean, mysqlBoolTinyint), nil
 	case TypeDecimal:
-		return sqlCall(g.pick(sqlNumeric, sqlDecimal, sqlDecimal), n(c.Precision), n(c.Scale)), nil
+		return sqlCall(g.pick(sqliteNumeric, pgDecimal, mysqlDecimal), n(c.Precision), n(c.Scale)), nil
 	case TypeFloat:
-		return g.pick(sqlFloat, sqlCall(sqlFloat, n(c.Precision)), sqlCall(sqlFloat, n(c.Precision))), nil
+		return g.pick(sqliteFloat, sqlCall(pgFloat, n(c.Precision)), sqlCall(mysqlFloat, n(c.Precision))), nil
 	case TypeDouble:
-		return g.pick(sqlDouble, sqlDoublePrecision, sqlDouble), nil
+		return g.pick(sqliteDouble, pgDoublePrecision, mysqlDouble), nil
 	case TypeDate:
-		return sqlDate, nil
+		return g.pick(sqliteDate, pgDate, mysqlDate), nil
 	case TypeTime, TypeTimeTz, TypeDateTime, TypeDateTimeTz, TypeTimestamp, TypeTimestampTz:
 		p, mysqlP := n(c.Precision), noSQL
 		if c.Precision > noPrecision {
 			mysqlP = sqltext.OpenParen + p + sqltext.CloseParen
 		}
 		return map[string]string{
-			TypeTime:        g.pick(sqlTime, sqlCall(sqlTime, p)+withoutTimeZone, sqlTime+mysqlP),
-			TypeTimeTz:      g.pick(sqlTime, sqlCall(sqlTime, p)+withTimeZone, sqlTime+mysqlP),
-			TypeDateTime:    g.pick(sqlDatetime, sqlCall(sqlTimestamp, p)+withoutTimeZone, sqlDatetime+mysqlP),
-			TypeDateTimeTz:  g.pick(sqlDatetime, sqlCall(sqlTimestamp, p)+withTimeZone, sqlDatetime+mysqlP),
-			TypeTimestamp:   g.pick(sqlDatetime, sqlCall(sqlTimestamp, p)+withoutTimeZone, sqlTimestamp+mysqlP),
-			TypeTimestampTz: g.pick(sqlDatetime, sqlCall(sqlTimestamp, p)+withTimeZone, sqlTimestamp+mysqlP),
+			TypeTime:        g.pick(sqliteTime, sqlCall(pgTime, p)+pgWithoutTimeZone, mysqlTime+mysqlP),
+			TypeTimeTz:      g.pick(sqliteTime, sqlCall(pgTime, p)+pgWithTimeZone, mysqlTime+mysqlP),
+			TypeDateTime:    g.pick(sqliteDatetime, sqlCall(pgTimestamp, p)+pgWithoutTimeZone, mysqlDatetime+mysqlP),
+			TypeDateTimeTz:  g.pick(sqliteDatetime, sqlCall(pgTimestamp, p)+pgWithTimeZone, mysqlDatetime+mysqlP),
+			TypeTimestamp:   g.pick(sqliteDatetime, sqlCall(pgTimestamp, p)+pgWithoutTimeZone, mysqlTimestamp+mysqlP),
+			TypeTimestampTz: g.pick(sqliteDatetime, sqlCall(pgTimestamp, p)+pgWithTimeZone, mysqlTimestamp+mysqlP),
 		}[c.Type], nil
 	case TypeYear:
-		return g.pick(sqlInteger, sqlInteger, sqlYear), nil
+		return g.pick(sqliteInteger, pgInteger, mysqlYear), nil
 	case TypeJSON:
-		return g.pick(sqlText, sqlJSON, sqlJSON), nil
+		return g.pick(sqliteText, pgJSON, mysqlJSON), nil
 	case TypeJSONB:
-		return g.pick(sqlText, sqlJSONB, sqlJSON), nil
+		return g.pick(sqliteText, pgJSONB, mysqlJSON), nil
 	case TypeBinary:
-		return g.pick(sqlBlob, sqlBytea, sqlBlob), nil
+		return g.pick(sqliteBlob, pgBytea, mysqlBlob), nil
 	case TypeUUID:
-		return g.pick(sqlVarchar, sqlUUID, sqlUUIDChar), nil
+		return g.pick(sqliteVarchar, pgUUID, mysqlUUIDChar), nil
 	case TypeULID:
-		return g.pick(sqlVarchar, sqlULIDChar, sqlULIDChar), nil
+		return g.pick(sqliteVarchar, pgULIDChar, mysqlULIDChar), nil
 	case TypeIPAddress:
-		return g.pick(sqlVarchar, sqlInet, sqlIPVarchar), nil
+		return g.pick(sqliteVarchar, pgInet, mysqlIPVarchar), nil
 	case TypeMACAddress:
-		return g.pick(sqlVarchar, sqlMacaddr, sqlMACVarchar), nil
+		return g.pick(sqliteVarchar, pgMacaddr, mysqlMACVarchar), nil
 	case TypeEnum:
-		return g.pick(sqlVarchar, sqlDefaultVarchar, sqlCall(sqlEnum, g.literals(c.Allowed))), nil
+		return g.pick(sqliteVarchar, pgDefaultVarchar, sqlCall(mysqlEnum, g.literals(c.Allowed))), nil
 	case TypeSet:
 		if g.mysqlFamily() {
-			return sqlCall(sqlSet, g.literals(c.Allowed)), nil
+			return sqlCall(mysqlSet, g.literals(c.Allowed)), nil
 		}
 		return noSQL, g.unsupported(c.bp.table, opCreateSetColumn+c.Name, reasonSetMySQL)
 	case TypeGeometry, TypeGeography:
 		return g.spatialType(c)
 	case TypeVector:
-		return g.pick(sqlBlob, sqlCall(sqlVector, n(c.Length)), sqlCall(sqlVector, n(c.Length))), nil
+		return g.pick(sqliteBlob, sqlCall(pgVector, n(c.Length)), sqlCall(mysqlVector, n(c.Length))), nil
 	}
 	return noSQL, g.unknownType(c)
 }
@@ -437,7 +503,7 @@ func (g grammar) spatialType(c *Column) (string, error) {
 	srid := strconv.Itoa(c.SRID)
 	switch {
 	case g.engine == enginePostgres:
-		kind := map[string]string{TypeGeometry: sqlGeometry, TypeGeography: sqlGeography}[c.Type]
+		kind := map[string]string{TypeGeometry: pgGeometry, TypeGeography: pgGeography}[c.Type]
 		if c.SRID > noSRID {
 			return sqlCall(kind, sub, srid), nil
 		}
@@ -669,15 +735,13 @@ const (
 	pgBegin                = " BEGIN "
 	pgEnd                  = " END "
 	keywordConstraint      = "CONSTRAINT"
-	keywordPrimary         = "PRIMARY"
-	keywordForeign         = "FOREIGN"
 	keywordCheck           = "CHECK"
 	keywordUnique          = "UNIQUE"
 	sqlConstraint          = keywordConstraint + sqltext.Space
 	sqlCheck               = sqltext.Space + keywordCheck + listOpen
 	sqlPrimaryKey          = "PRIMARY KEY"
 	sqlAutoinc             = "AUTOINCREMENT"
-	sqliteAutoincrementKey = sqltext.Space + sqlPrimaryKey + sqltext.Space + sqlAutoinc
+	sqliteAutoincrementKey = sqltext.Space + sqlitePrimaryKeyClause + sqltext.Space + sqlAutoinc
 	sqlNotNull             = " NOT NULL"
 	sqlSetNotNull          = " SET NOT NULL"
 	sqlDropNotNull         = " DROP NOT NULL"
@@ -699,24 +763,20 @@ func (g grammar) enumCheck(table string, c *Column) string {
 }
 
 const (
-	sqlUnsigned          = " unsigned"
-	sqlCharacterSet      = " CHARACTER SET "
-	sqlCollate           = " COLLATE "
-	sqlStored            = "STORED"
-	sqlVirtual           = "VIRTUAL"
-	sqlGeneratedAlwaysAs = " GENERATED ALWAYS AS ("
-	sqlInvisible         = " INVISIBLE"
-	sqlDefault           = " DEFAULT "
-	sqlOnUpdate          = " ON UPDATE "
-	sqlOnDelete          = " ON DELETE "
-	sqlGenerated         = " GENERATED "
-	sqlAsIdentity        = " AS IDENTITY"
-	sqlStartWith         = "START WITH "
-	sqlAutoIncrement     = " AUTO_INCREMENT"
-	sqlNextval           = "nextval"
-	sqlComment           = " COMMENT "
-	sqlFirst             = " FIRST"
-	sqlAfter             = " AFTER "
+	sqlUnsigned      = " unsigned"
+	sqlCharacterSet  = " CHARACTER SET "
+	sqlStored        = "STORED"
+	sqlVirtual       = "VIRTUAL"
+	sqlInvisible     = " INVISIBLE"
+	sqlDefault       = " DEFAULT "
+	sqlOnUpdate      = " ON UPDATE "
+	sqlOnDelete      = " ON DELETE "
+	sqlGenerated     = " GENERATED "
+	sqlAsIdentity    = " AS IDENTITY"
+	sqlAutoIncrement = " AUTO_INCREMENT"
+	sqlNextval       = "nextval"
+	sqlFirst         = " FIRST"
+	sqlAfter         = " AFTER "
 )
 
 // column renders a full column definition.
@@ -773,22 +833,22 @@ func (g grammar) columnDef(c *Column, nullability bool) (string, error) {
 			w(sqlCharacterSet, c.CharsetName)
 		}
 		if c.CollationName != noValue {
-			w(sqlCollate, g.literal(c.CollationName))
+			w(mysqlCollate, g.literal(c.CollationName))
 		}
 	case enginePostgres:
 		if c.CollationName != noValue {
-			w(sqlCollate, g.quote(c.CollationName))
+			w(pgCollate, g.quote(c.CollationName))
 		}
 	case engineSQLite:
 		if c.IsAutoIncrement {
 			w(sqliteAutoincrementKey)
 		}
 		if c.CollationName != noValue {
-			w(sqlCollate, c.CollationName)
+			w(sqliteCollate, c.CollationName)
 		}
 	case engineDuckDB:
 		if c.CollationName != noValue {
-			w(sqlCollate, c.CollationName)
+			w(duckdbCollate, c.CollationName)
 		}
 	}
 	generated := c.StoredExpr != noValue || c.VirtualExpr != noValue
@@ -800,7 +860,7 @@ func (g grammar) columnDef(c *Column, nullability bool) (string, error) {
 		if kind == sqlStored && g.engine == engineDuckDB {
 			return noSQL, g.unsupported(table, opCreateStoredColumn+c.Name, reasonDuckDBVirtual)
 		}
-		w(g.pick(sqlGeneratedAlwaysAs, sqlGeneratedAlwaysAs, sqltext.As+sqltext.OpenParen), expr, sqltext.CloseParen+sqltext.Space, kind)
+		w(g.pick(sqliteGeneratedAlwaysAs, pgGeneratedAlwaysAs, sqltext.As+sqltext.OpenParen), expr, sqltext.CloseParen+sqltext.Space, kind)
 	} else if nullability {
 		w(map[bool]string{true: sqltext.Space + sqltext.Null, false: sqlNotNull}[c.IsNullable])
 	}
@@ -819,7 +879,7 @@ func (g grammar) columnDef(c *Column, nullability bool) (string, error) {
 	if g.engine == enginePostgres && identity(c) {
 		w(sqlGenerated, cmp.Or(c.Identity, identityByDefault), sqlAsIdentity)
 		if c.StartingValue != noStartingValue {
-			w(listOpen+sqlStartWith, strconv.Itoa(c.StartingValue), sqltext.CloseParen)
+			w(listOpen+pgStartWith, strconv.Itoa(c.StartingValue), sqltext.CloseParen)
 		}
 	}
 	if c.IsAutoIncrement && !c.Changed {
@@ -833,14 +893,14 @@ func (g grammar) columnDef(c *Column, nullability bool) (string, error) {
 		case engineMySQL, engineMariaDB:
 			w(sqlAutoIncrement, key)
 		case engineDuckDB:
-			w(key, sqlDefault, sqlCall(sqlNextval, g.literal(g.quote(sequenceName(table, c.Name)))))
+			w(key, duckdbDefault, sqlCall(sqlNextval, g.literal(g.quote(sequenceName(table, c.Name)))))
 		}
 	} else if c.IsAutoIncrement && g.mysqlFamily() {
 		w(sqlAutoIncrement)
 	}
 	if g.mysqlFamily() {
 		if c.CommentText != noValue {
-			w(sqlComment, g.literal(c.CommentText))
+			w(mysqlComment, g.literal(c.CommentText))
 		}
 		if c.IsFirst {
 			w(sqlFirst)
@@ -896,10 +956,8 @@ const (
 	sqlCreate          = "CREATE "
 	sqlTemporary       = "TEMPORARY "
 	sqlTable           = "TABLE "
-	sqlSequence        = "SEQUENCE "
 	sqlIfNotExists     = "IF NOT EXISTS "
 	sqlIfExists        = "IF EXISTS "
-	tableEngine        = " ENGINE = "
 	tableCharset       = " DEFAULT CHARACTER SET = "
 	tableCollate       = " COLLATE = "
 	tableAutoIncrement = " AUTO_INCREMENT = "
@@ -940,7 +998,7 @@ func (g grammar) compileCreate(bp *Blueprint) ([]string, error) {
 			case g.engine == engineClickHouse:
 			case g.engine == engineSQLite && slices.ContainsFunc(bp.columns, func(c *Column) bool { return c.IsAutoIncrement && slices.Equal(cmd.columns, []string{c.Name}) }):
 			case g.engine == engineSQLite:
-				defs = append(defs, sqlPrimaryKey+listOpen+g.list(cmd.columns)+sqltext.CloseParen)
+				defs = append(defs, sqlitePrimaryKeyClause+listOpen+g.list(cmd.columns)+sqltext.CloseParen)
 			default:
 				defs = append(defs, sqlConstraint+g.quote(g.primaryName(bp.table, cmd.index))+sqltext.Space+sqlPrimaryKey+listOpen+g.list(cmd.columns)+sqltext.CloseParen)
 			}
@@ -992,7 +1050,7 @@ func (g grammar) compileCreate(bp *Blueprint) ([]string, error) {
 	switch g.engine {
 	case engineMySQL, engineMariaDB:
 		if bp.engine != noValue {
-			head.WriteString(tableEngine + bp.engine)
+			head.WriteString(mysqlTableEngine + bp.engine)
 		}
 		if bp.charset != noValue {
 			head.WriteString(tableCharset + bp.charset)
@@ -1061,9 +1119,9 @@ func (g grammar) duckdbSequences(bp *Blueprint) []string {
 		if !c.IsAutoIncrement {
 			continue
 		}
-		s := sqlCreate + sqlSequence + sqlIfNotExists + g.quote(sequenceName(bp.table, c.Name))
+		s := duckdbCreateSequence + g.quote(sequenceName(bp.table, c.Name))
 		if c.StartingValue != noStartingValue {
-			s += sqltext.Space + sqlStartWith + strconv.Itoa(c.StartingValue)
+			s += sqltext.Space + duckdbStartWith + strconv.Itoa(c.StartingValue)
 		}
 		stmts = append(stmts, s)
 	}
@@ -1159,11 +1217,7 @@ const (
 	sqlAlterColumn       = " ALTER COLUMN "
 	sqlModify            = " MODIFY "
 	sqlModifyColumn      = " MODIFY COLUMN "
-	sqlDropConstraint    = " DROP CONSTRAINT "
-	sqlDropDefault       = " DROP DEFAULT"
 	sqlSetDefault        = " SET DEFAULT "
-	sqlType              = " TYPE "
-	sqlUsing             = " USING "
 	pgCast               = "::"
 	sqlAdd               = " ADD "
 	sqlAddConstraint     = " ADD CONSTRAINT "
@@ -1201,9 +1255,9 @@ func (g grammar) addColumn(c *Column) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	stmts := []string{sqltext.AlterTable + t + sqlAddColumn + def}
+	stmts := []string{sqltext.AlterTable + t + duckdbAddColumn + def}
 	if !c.IsNullable && c.StoredExpr == noValue && c.VirtualExpr == noValue {
-		stmts = append(stmts, sqltext.AlterTable+t+sqlAlterColumn+g.quote(c.Name)+sqlSetNotNull)
+		stmts = append(stmts, sqltext.AlterTable+t+duckdbAlterColumn+g.quote(c.Name)+duckdbSetNotNull)
 	}
 	return stmts, nil
 }
@@ -1236,18 +1290,18 @@ func (g grammar) changeColumn(c *Column) ([]string, error) {
 	switch g.engine {
 	case enginePostgres:
 		if !c.IsAutoIncrement {
-			stmts = append(stmts, sqltext.AlterTable+t+sqlDropConstraint+sqlIfExists+g.quote(checkName(table, c.Name)), col+sqlDropDefault)
+			stmts = append(stmts, sqltext.AlterTable+t+pgDropConstraint+pgIfExists+g.quote(checkName(table, c.Name)), col+pgDropDefault)
 		}
-		using := col + sqlType + typ
+		using := col + pgAlterType + typ
 		if c.CollationName != noValue {
-			using += sqlCollate + g.quote(c.CollationName)
+			using += pgCollate + g.quote(c.CollationName)
 		}
-		stmts = append(stmts, using+sqlUsing+g.quote(c.Name)+pgCast+typ)
+		stmts = append(stmts, using+pgUsing+g.quote(c.Name)+pgCast+typ)
 	case engineDuckDB:
 		if c.CollationName != noValue {
-			typ += sqlCollate + c.CollationName
+			typ += duckdbCollate + c.CollationName
 		}
-		stmts = append(stmts, col+sqlType+typ)
+		stmts = append(stmts, col+duckdbAlterType+typ)
 	}
 	stmts = append(stmts, col+map[bool]string{true: sqlDropNotNull, false: sqlSetNotNull}[c.IsNullable])
 	switch {
@@ -1255,10 +1309,10 @@ func (g grammar) changeColumn(c *Column) ([]string, error) {
 	case c.HasDefault:
 		stmts = append(stmts, col+sqlSetDefault+g.defaultValue(c))
 	case g.engine == engineDuckDB:
-		stmts = append(stmts, col+sqlDropDefault)
+		stmts = append(stmts, col+duckdbDropDefault)
 	}
 	if c.Type == TypeEnum && g.engine == enginePostgres {
-		stmts = append(stmts, sqltext.AlterTable+t+sqlAdd+g.enumCheck(table, c))
+		stmts = append(stmts, sqltext.AlterTable+t+pgAdd+g.enumCheck(table, c))
 	}
 	return stmts, nil
 }
@@ -1285,13 +1339,13 @@ func (g grammar) alterCommand(table string, cmd *command) ([]string, error) {
 			return one(rename)
 		}
 		from := checkName(table, cmd.from)
-		return []string{rename, g.postgresIfCheck(table, from, sqltext.AlterTable+t+sqlRenameConstraint+g.quote(from)+sqlTo+g.quote(checkName(table, cmd.to)))}, nil
+		return []string{rename, g.postgresIfCheck(table, from, sqltext.AlterTable+t+sqlRenameConstraint+g.quote(from)+pgTo+g.quote(checkName(table, cmd.to)))}, nil
 	case cmdRenameIndex:
 		switch g.engine {
 		case engineMySQL, engineMariaDB:
-			return one(sqltext.AlterTable + t + sqlRenameIndex + g.quote(cmd.from) + sqlTo + g.quote(cmd.to))
+			return one(sqltext.AlterTable + t + sqlRenameIndex + g.quote(cmd.from) + mysqlTo + g.quote(cmd.to))
 		case enginePostgres:
-			return one(sqlAlterIndex + g.quote(cmd.from) + sqlRenameTo + g.quote(cmd.to))
+			return one(sqlAlterIndex + g.quote(cmd.from) + pgRenameTo + g.quote(cmd.to))
 		case engineSQLite:
 			return nil, errRebuild
 		}
@@ -1320,7 +1374,7 @@ func (g grammar) alterCommand(table string, cmd *command) ([]string, error) {
 		case engineMySQL, engineMariaDB:
 			return one(sqltext.AlterTable + t + sqlDropForeignKey + g.quote(cmd.index.IndexName))
 		case enginePostgres:
-			return one(sqltext.AlterTable + t + sqlDropConstraint + g.quote(cmd.index.IndexName))
+			return one(sqltext.AlterTable + t + pgDropConstraint + g.quote(cmd.index.IndexName))
 		}
 		return nil, g.unsupported(table, opDropForeignKey+cmd.index.IndexName, g.noForeignKeyChanges())
 	case cmdPrimary:
@@ -1338,7 +1392,7 @@ func (g grammar) alterCommand(table string, cmd *command) ([]string, error) {
 		case engineMySQL, engineMariaDB:
 			return one(sqltext.AlterTable + t + sqlDropPrimaryKey)
 		case enginePostgres:
-			return one(sqltext.AlterTable + t + sqlDropConstraint + g.quote(pkeyName(table)))
+			return one(sqltext.AlterTable + t + pgDropConstraint + g.quote(pkeyName(table)))
 		}
 		return nil, g.unsupported(table, opDropPrimaryKey, reasonFixedPrimaryKey)
 	}
@@ -1414,7 +1468,7 @@ func (g grammar) inlineIndex(table string, cmd *command) (string, error) {
 	case cmdUnique:
 		return sqlUniqueKey + name + cols + g.mysqlAlgorithm(cmd.index), nil
 	case cmdIndex:
-		return sqlIndex + name + cols + g.mysqlAlgorithm(cmd.index), nil
+		return mysqlIndex + name + cols + g.mysqlAlgorithm(cmd.index), nil
 	case cmdFullText:
 		return sqlFullTextIndex + name + cols, nil
 	case cmdSpatial:
@@ -1452,7 +1506,7 @@ func (g grammar) mysqlAlgorithm(idx *Index) string {
 	if idx.Algo == noValue {
 		return noSQL
 	}
-	return sqlUsing + strings.ToUpper(idx.Algo)
+	return mysqlUsing + strings.ToUpper(idx.Algo)
 }
 
 // indexForeignKeys adds an index on the columns of every foreign key bp
@@ -1494,7 +1548,7 @@ func (g grammar) createIndex(table string, cmd *command, ifNot bool) (string, er
 	idx := cmd.index
 	if g.engine == engineClickHouse {
 		def, err := g.clickhouseIndex(table, cmd)
-		return sqltext.AlterTable + g.quote(table) + sqlAdd + def, err
+		return sqltext.AlterTable + g.quote(table) + clickhouseAdd + def, err
 	}
 	if err := g.checkIndexForm(table, cmd); err != nil {
 		return noSQL, err
@@ -1510,22 +1564,22 @@ func (g grammar) createIndex(table string, cmd *command, ifNot bool) (string, er
 	case cmdFullText:
 		switch g.engine {
 		case engineMySQL, engineMariaDB:
-			return sqlCreate + sqlFullTextIndex + name + on + cols, nil
+			return mysqlCreate + sqlFullTextIndex + name + on + cols, nil
 		case enginePostgres:
 			lang := cmp.Or(idx.Lang, defaultTextSearchLanguage)
 			parts := make([]string, len(cmd.columns))
 			for i, c := range cmd.columns {
 				parts[i] = sqlCall(pgToTsvector, g.literal(lang), g.quote(c))
 			}
-			return sqlCreate + sqlIndex + name + on + sqlUsing + pgGin + listOpen + sqltext.OpenParen + strings.Join(parts, sqltext.Concat) + sqltext.CloseParen + sqltext.CloseParen, nil
+			return pgCreate + pgIndex + name + on + pgUsing + pgGin + listOpen + sqltext.OpenParen + strings.Join(parts, sqltext.Concat) + sqltext.CloseParen + sqltext.CloseParen, nil
 		}
 		return noSQL, g.unsupported(table, op, reasonFullText)
 	case cmdSpatial:
 		switch g.engine {
 		case engineMySQL, engineMariaDB:
-			return sqlCreate + sqlSpatialIndex + name + on + cols, nil
+			return mysqlCreate + sqlSpatialIndex + name + on + cols, nil
 		case enginePostgres:
-			return sqlCreate + sqlIndex + name + on + sqlUsing + pgGist + cols, nil
+			return pgCreate + pgIndex + name + on + pgUsing + pgGist + cols, nil
 		}
 		return noSQL, g.unsupported(table, op, reasonSpatial)
 	case cmdHnsw:
@@ -1534,12 +1588,12 @@ func (g grammar) createIndex(table string, cmd *command, ifNot bool) (string, er
 			if err != nil {
 				return noSQL, err
 			}
-			return sqlCreate + sqlVectorIndex + name + on + cols + sqlDistance + distance, nil
+			return mysqlCreate + sqlVectorIndex + name + on + cols + sqlDistance + distance, nil
 		}
 		if g.engine != enginePostgres {
 			return noSQL, g.unsupported(table, op, reasonVectorIndexes)
 		}
-		return sqlCreate + sqlIndex + name + on + sqlUsing + algoHnsw + listOpen + g.quote(cmd.columns[firstColumn]) + sqltext.Space + cmp.Or(idx.VectorOp, opClassL2) + sqltext.CloseParen, nil
+		return pgCreate + pgIndex + name + on + pgUsing + algoHnsw + listOpen + g.quote(cmd.columns[firstColumn]) + sqltext.Space + cmp.Or(idx.VectorOp, opClassL2) + sqltext.CloseParen, nil
 	}
 	unique := map[bool]string{true: sqlUnique, false: noSQL}[cmd.kind == cmdUnique]
 	s := sqlCreate + unique + sqlIndex + name + on
@@ -1551,7 +1605,7 @@ func (g grammar) createIndex(table string, cmd *command, ifNot bool) (string, er
 	case idx.Algo == noValue:
 		return s + cols + where, nil
 	case g.engine == enginePostgres:
-		return s + sqlUsing + idx.Algo + cols + where, nil
+		return s + pgUsing + idx.Algo + cols + where, nil
 	case g.engine == engineDuckDB:
 		return noSQL, g.unsupported(table, op+opUsing+idx.Algo, reasonDuckDBIndexAlgo)
 	case g.mysqlFamily():
