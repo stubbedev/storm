@@ -7,17 +7,29 @@ import (
 	"time"
 )
 
+const (
+	auditLogTableName         = "audit_log"
+	auditLogTableConnection   = "audit"
+	auditLogTableIDColumn     = "id"
+	auditLogTableActionColumn = "action"
+)
+
+const (
+	auditLogTableIDField = iota
+	auditLogTableActionField
+)
+
 var auditLogTable = &orm.Table[AuditEntry, string]{
-	Name:       "audit_log",
-	Connection: "audit",
-	PrimaryKey: "id",
+	Name:       auditLogTableName,
+	Connection: auditLogTableConnection,
+	PrimaryKey: auditLogTableIDColumn,
 	KeyType:    orm.KeyUUID,
-	Columns:    []string{"id", "action"},
+	Columns:    []string{auditLogTableIDColumn, auditLogTableActionColumn},
 	Field: func(m *AuditEntry, i int) any {
 		switch i {
-		case 0:
+		case auditLogTableIDField:
 			return &m.ID
-		case 1:
+		case auditLogTableActionField:
 			return &m.Action
 		}
 		return nil
@@ -38,35 +50,55 @@ type AuditLogSchema struct {
 // AuditLog.Query(), AuditLog.Find(id), AuditLog.Where(AuditLog.ID...) ...
 var AuditLog = AuditLogSchema{
 	Table:  auditLogTable,
-	ID:     orm.NewColumn(auditLogTable, "id", func(m *AuditEntry) *string { return &m.ID }),
-	Action: orm.NewColumn(auditLogTable, "action", func(m *AuditEntry) *string { return &m.Action }),
+	ID:     orm.NewColumn(auditLogTable, auditLogTableIDColumn, func(m *AuditEntry) *string { return &m.ID }),
+	Action: orm.NewColumn(auditLogTable, auditLogTableActionColumn, func(m *AuditEntry) *string { return &m.Action }),
 }
 
 // AuditEntryQuery is a query over audit_log, for scopes:
 // func(q AuditEntryQuery) AuditEntryQuery.
 type AuditEntryQuery = orm.Query[AuditEntry, string]
 
+const (
+	commentsTableName                  = "comments"
+	commentsTableTimePrecision         = 6
+	commentsTableIDColumn              = "id"
+	commentsTableCommentableIDColumn   = "commentable_id"
+	commentsTableCommentableTypeColumn = "commentable_type"
+	commentsTableBodyColumn            = "body"
+	commentsTableCreatedAtColumn       = "created_at"
+	commentsTableUpdatedAtColumn       = "updated_at"
+)
+
+const (
+	commentsTableIDField = iota
+	commentsTableCommentableIDField
+	commentsTableCommentableTypeField
+	commentsTableBodyField
+	commentsTableCreatedAtField
+	commentsTableUpdatedAtField
+)
+
 var commentsTable = &orm.Table[Comment, int64]{
-	Name:          "comments",
-	PrimaryKey:    "id",
+	Name:          commentsTableName,
+	PrimaryKey:    commentsTableIDColumn,
 	KeyType:       orm.KeyAutoIncrement,
-	CreatedAt:     "created_at",
-	UpdatedAt:     "updated_at",
-	TimePrecision: 6,
-	Columns:       []string{"id", "commentable_id", "commentable_type", "body", "created_at", "updated_at"},
+	CreatedAt:     commentsTableCreatedAtColumn,
+	UpdatedAt:     commentsTableUpdatedAtColumn,
+	TimePrecision: commentsTableTimePrecision,
+	Columns:       []string{commentsTableIDColumn, commentsTableCommentableIDColumn, commentsTableCommentableTypeColumn, commentsTableBodyColumn, commentsTableCreatedAtColumn, commentsTableUpdatedAtColumn},
 	Field: func(m *Comment, i int) any {
 		switch i {
-		case 0:
+		case commentsTableIDField:
 			return &m.ID
-		case 1:
+		case commentsTableCommentableIDField:
 			return &m.CommentableID
-		case 2:
+		case commentsTableCommentableTypeField:
 			return &m.CommentableType
-		case 3:
+		case commentsTableBodyField:
 			return &m.Body
-		case 4:
+		case commentsTableCreatedAtField:
 			return &m.CreatedAt
-		case 5:
+		case commentsTableUpdatedAtField:
 			return &m.UpdatedAt
 		}
 		return nil
@@ -95,28 +127,39 @@ type CommentsSchema struct {
 // Comments.Query(), Comments.Find(id), Comments.Where(Comments.ID...) ...
 var Comments = CommentsSchema{
 	Table:           commentsTable,
-	ID:              orm.NewColumn(commentsTable, "id", func(m *Comment) *int64 { return &m.ID }),
-	CommentableID:   orm.NewColumn(commentsTable, "commentable_id", func(m *Comment) *int64 { return &m.CommentableID }),
-	CommentableType: orm.NewColumn(commentsTable, "commentable_type", func(m *Comment) *string { return &m.CommentableType }),
-	Body:            orm.NewColumn(commentsTable, "body", func(m *Comment) *string { return &m.Body }),
-	CreatedAt:       orm.NewColumn(commentsTable, "created_at", func(m *Comment) *time.Time { return &m.CreatedAt }),
-	UpdatedAt:       orm.NewColumn(commentsTable, "updated_at", func(m *Comment) *time.Time { return &m.UpdatedAt }),
+	ID:              orm.NewColumn(commentsTable, commentsTableIDColumn, func(m *Comment) *int64 { return &m.ID }),
+	CommentableID:   orm.NewColumn(commentsTable, commentsTableCommentableIDColumn, func(m *Comment) *int64 { return &m.CommentableID }),
+	CommentableType: orm.NewColumn(commentsTable, commentsTableCommentableTypeColumn, func(m *Comment) *string { return &m.CommentableType }),
+	Body:            orm.NewColumn(commentsTable, commentsTableBodyColumn, func(m *Comment) *string { return &m.Body }),
+	CreatedAt:       orm.NewColumn(commentsTable, commentsTableCreatedAtColumn, func(m *Comment) *time.Time { return &m.CreatedAt }),
+	UpdatedAt:       orm.NewColumn(commentsTable, commentsTableUpdatedAtColumn, func(m *Comment) *time.Time { return &m.UpdatedAt }),
 }
 
 // CommentQuery is a query over comments, for scopes:
 // func(q CommentQuery) CommentQuery.
 type CommentQuery = orm.Query[Comment, int64]
 
+const (
+	countriesTableName       = "countries"
+	countriesTableIDColumn   = "id"
+	countriesTableNameColumn = "name"
+)
+
+const (
+	countriesTableIDField = iota
+	countriesTableNameField
+)
+
 var countriesTable = &orm.Table[Country, int64]{
-	Name:       "countries",
-	PrimaryKey: "id",
+	Name:       countriesTableName,
+	PrimaryKey: countriesTableIDColumn,
 	KeyType:    orm.KeyAutoIncrement,
-	Columns:    []string{"id", "name"},
+	Columns:    []string{countriesTableIDColumn, countriesTableNameColumn},
 	Field: func(m *Country, i int) any {
 		switch i {
-		case 0:
+		case countriesTableIDField:
 			return &m.ID
-		case 1:
+		case countriesTableNameField:
 			return &m.Name
 		}
 		return nil
@@ -137,28 +180,43 @@ type CountriesSchema struct {
 // Countries.Query(), Countries.Find(id), Countries.Where(Countries.ID...) ...
 var Countries = CountriesSchema{
 	Table: countriesTable,
-	ID:    orm.NewColumn(countriesTable, "id", func(m *Country) *int64 { return &m.ID }),
-	Name:  orm.NewColumn(countriesTable, "name", func(m *Country) *string { return &m.Name }),
+	ID:    orm.NewColumn(countriesTable, countriesTableIDColumn, func(m *Country) *int64 { return &m.ID }),
+	Name:  orm.NewColumn(countriesTable, countriesTableNameColumn, func(m *Country) *string { return &m.Name }),
 }
 
 // CountryQuery is a query over countries, for scopes:
 // func(q CountryQuery) CountryQuery.
 type CountryQuery = orm.Query[Country, int64]
 
+const (
+	imagesTableName                = "images"
+	imagesTableIDColumn            = "id"
+	imagesTableImageableIDColumn   = "imageable_id"
+	imagesTableImageableTypeColumn = "imageable_type"
+	imagesTableURLColumn           = "url"
+)
+
+const (
+	imagesTableIDField = iota
+	imagesTableImageableIDField
+	imagesTableImageableTypeField
+	imagesTableURLField
+)
+
 var imagesTable = &orm.Table[Image, int64]{
-	Name:       "images",
-	PrimaryKey: "id",
+	Name:       imagesTableName,
+	PrimaryKey: imagesTableIDColumn,
 	KeyType:    orm.KeyAutoIncrement,
-	Columns:    []string{"id", "imageable_id", "imageable_type", "url"},
+	Columns:    []string{imagesTableIDColumn, imagesTableImageableIDColumn, imagesTableImageableTypeColumn, imagesTableURLColumn},
 	Field: func(m *Image, i int) any {
 		switch i {
-		case 0:
+		case imagesTableIDField:
 			return &m.ID
-		case 1:
+		case imagesTableImageableIDField:
 			return &m.ImageableID
-		case 2:
+		case imagesTableImageableTypeField:
 			return &m.ImageableType
-		case 3:
+		case imagesTableURLField:
 			return &m.URL
 		}
 		return nil
@@ -183,38 +241,59 @@ type ImagesSchema struct {
 // Images.Query(), Images.Find(id), Images.Where(Images.ID...) ...
 var Images = ImagesSchema{
 	Table:         imagesTable,
-	ID:            orm.NewColumn(imagesTable, "id", func(m *Image) *int64 { return &m.ID }),
-	ImageableID:   orm.NewColumn(imagesTable, "imageable_id", func(m *Image) *int64 { return &m.ImageableID }),
-	ImageableType: orm.NewColumn(imagesTable, "imageable_type", func(m *Image) *string { return &m.ImageableType }),
-	URL:           orm.NewColumn(imagesTable, "url", func(m *Image) *string { return &m.URL }),
+	ID:            orm.NewColumn(imagesTable, imagesTableIDColumn, func(m *Image) *int64 { return &m.ID }),
+	ImageableID:   orm.NewColumn(imagesTable, imagesTableImageableIDColumn, func(m *Image) *int64 { return &m.ImageableID }),
+	ImageableType: orm.NewColumn(imagesTable, imagesTableImageableTypeColumn, func(m *Image) *string { return &m.ImageableType }),
+	URL:           orm.NewColumn(imagesTable, imagesTableURLColumn, func(m *Image) *string { return &m.URL }),
 }
 
 // ImageQuery is a query over images, for scopes:
 // func(q ImageQuery) ImageQuery.
 type ImageQuery = orm.Query[Image, int64]
 
+const (
+	postsTableName            = "posts"
+	postsTableIDColumn        = "id"
+	postsTableUserIDColumn    = "user_id"
+	postsTableTitleColumn     = "title"
+	postsTablePublishedColumn = "published"
+	postsTableViewsColumn     = "views"
+	postsTableCreatedAtColumn = "created_at"
+	postsTableUpdatedAtColumn = "updated_at"
+)
+
+const (
+	postsTableIDField = iota
+	postsTableUserIDField
+	postsTableTitleField
+	postsTablePublishedField
+	postsTableViewsField
+	postsTableCreatedAtField
+	postsTableUpdatedAtField
+)
+
 var postsTable = &orm.Table[Post, int64]{
-	Name:       "posts",
-	PrimaryKey: "id",
+	Name:       postsTableName,
+	PrimaryKey: postsTableIDColumn,
 	KeyType:    orm.KeyAutoIncrement,
-	CreatedAt:  "created_at",
-	UpdatedAt:  "updated_at",
-	Columns:    []string{"id", "user_id", "title", "published", "views", "created_at", "updated_at"},
+	CreatedAt:  postsTableCreatedAtColumn,
+	UpdatedAt:  postsTableUpdatedAtColumn,
+	Columns:    []string{postsTableIDColumn, postsTableUserIDColumn, postsTableTitleColumn, postsTablePublishedColumn, postsTableViewsColumn, postsTableCreatedAtColumn, postsTableUpdatedAtColumn},
 	Field: func(m *Post, i int) any {
 		switch i {
-		case 0:
+		case postsTableIDField:
 			return &m.ID
-		case 1:
+		case postsTableUserIDField:
 			return &m.UserID
-		case 2:
+		case postsTableTitleField:
 			return &m.Title
-		case 3:
+		case postsTablePublishedField:
 			return &m.Published
-		case 4:
+		case postsTableViewsField:
 			return &m.Views
-		case 5:
+		case postsTableCreatedAtField:
 			return &m.CreatedAt
-		case 6:
+		case postsTableUpdatedAtField:
 			return &m.UpdatedAt
 		}
 		return nil
@@ -245,29 +324,40 @@ type PostsSchema struct {
 // Posts.Query(), Posts.Find(id), Posts.Where(Posts.ID...) ...
 var Posts = PostsSchema{
 	Table:     postsTable,
-	ID:        orm.NewColumn(postsTable, "id", func(m *Post) *int64 { return &m.ID }),
-	UserID:    orm.NewColumn(postsTable, "user_id", func(m *Post) *int64 { return &m.UserID }),
-	Title:     orm.NewColumn(postsTable, "title", func(m *Post) *string { return &m.Title }),
-	Published: orm.NewColumn(postsTable, "published", func(m *Post) *bool { return &m.Published }),
-	Views:     orm.NewColumn(postsTable, "views", func(m *Post) *int64 { return &m.Views }),
-	CreatedAt: orm.NewColumn(postsTable, "created_at", func(m *Post) *time.Time { return &m.CreatedAt }),
-	UpdatedAt: orm.NewColumn(postsTable, "updated_at", func(m *Post) *time.Time { return &m.UpdatedAt }),
+	ID:        orm.NewColumn(postsTable, postsTableIDColumn, func(m *Post) *int64 { return &m.ID }),
+	UserID:    orm.NewColumn(postsTable, postsTableUserIDColumn, func(m *Post) *int64 { return &m.UserID }),
+	Title:     orm.NewColumn(postsTable, postsTableTitleColumn, func(m *Post) *string { return &m.Title }),
+	Published: orm.NewColumn(postsTable, postsTablePublishedColumn, func(m *Post) *bool { return &m.Published }),
+	Views:     orm.NewColumn(postsTable, postsTableViewsColumn, func(m *Post) *int64 { return &m.Views }),
+	CreatedAt: orm.NewColumn(postsTable, postsTableCreatedAtColumn, func(m *Post) *time.Time { return &m.CreatedAt }),
+	UpdatedAt: orm.NewColumn(postsTable, postsTableUpdatedAtColumn, func(m *Post) *time.Time { return &m.UpdatedAt }),
 }
 
 // PostQuery is a query over posts, for scopes:
 // func(q PostQuery) PostQuery.
 type PostQuery = orm.Query[Post, int64]
 
+const (
+	rolesTableName       = "roles"
+	rolesTableIDColumn   = "id"
+	rolesTableNameColumn = "name"
+)
+
+const (
+	rolesTableIDField = iota
+	rolesTableNameField
+)
+
 var rolesTable = &orm.Table[Role, int64]{
-	Name:       "roles",
-	PrimaryKey: "id",
+	Name:       rolesTableName,
+	PrimaryKey: rolesTableIDColumn,
 	KeyType:    orm.KeyAutoIncrement,
-	Columns:    []string{"id", "name"},
+	Columns:    []string{rolesTableIDColumn, rolesTableNameColumn},
 	Field: func(m *Role, i int) any {
 		switch i {
-		case 0:
+		case rolesTableIDField:
 			return &m.ID
-		case 1:
+		case rolesTableNameField:
 			return &m.Name
 		}
 		return nil
@@ -288,30 +378,47 @@ type RolesSchema struct {
 // Roles.Query(), Roles.Find(id), Roles.Where(Roles.ID...) ...
 var Roles = RolesSchema{
 	Table: rolesTable,
-	ID:    orm.NewColumn(rolesTable, "id", func(m *Role) *int64 { return &m.ID }),
-	Name:  orm.NewColumn(rolesTable, "name", func(m *Role) *string { return &m.Name }),
+	ID:    orm.NewColumn(rolesTable, rolesTableIDColumn, func(m *Role) *int64 { return &m.ID }),
+	Name:  orm.NewColumn(rolesTable, rolesTableNameColumn, func(m *Role) *string { return &m.Name }),
 }
 
 // RoleQuery is a query over roles, for scopes:
 // func(q RoleQuery) RoleQuery.
 type RoleQuery = orm.Query[Role, int64]
 
+const (
+	roleUsersTableName            = "role_user"
+	roleUsersTableUserIDColumn    = "user_id"
+	roleUsersTableRoleIDColumn    = "role_id"
+	roleUsersTableGrantedByColumn = "granted_by"
+	roleUsersTableCreatedAtColumn = "created_at"
+	roleUsersTableUpdatedAtColumn = "updated_at"
+)
+
+const (
+	roleUsersTableUserIDField = iota
+	roleUsersTableRoleIDField
+	roleUsersTableGrantedByField
+	roleUsersTableCreatedAtField
+	roleUsersTableUpdatedAtField
+)
+
 var roleUsersTable = &orm.Table[RoleUser, orm.NoKey]{
-	Name:      "role_user",
-	CreatedAt: "created_at",
-	UpdatedAt: "updated_at",
-	Columns:   []string{"user_id", "role_id", "granted_by", "created_at", "updated_at"},
+	Name:      roleUsersTableName,
+	CreatedAt: roleUsersTableCreatedAtColumn,
+	UpdatedAt: roleUsersTableUpdatedAtColumn,
+	Columns:   []string{roleUsersTableUserIDColumn, roleUsersTableRoleIDColumn, roleUsersTableGrantedByColumn, roleUsersTableCreatedAtColumn, roleUsersTableUpdatedAtColumn},
 	Field: func(m *RoleUser, i int) any {
 		switch i {
-		case 0:
+		case roleUsersTableUserIDField:
 			return &m.UserID
-		case 1:
+		case roleUsersTableRoleIDField:
 			return &m.RoleID
-		case 2:
+		case roleUsersTableGrantedByField:
 			return &m.GrantedBy
-		case 3:
+		case roleUsersTableCreatedAtField:
 			return &m.CreatedAt
-		case 4:
+		case roleUsersTableUpdatedAtField:
 			return &m.UpdatedAt
 		}
 		return nil
@@ -338,27 +445,38 @@ type RoleUsersSchema struct {
 // RoleUsers.Query(), RoleUsers.Find(id), RoleUsers.Where(RoleUsers.UserID...) ...
 var RoleUsers = RoleUsersSchema{
 	Table:     roleUsersTable,
-	UserID:    orm.NewColumn(roleUsersTable, "user_id", func(m *RoleUser) *int64 { return &m.UserID }),
-	RoleID:    orm.NewColumn(roleUsersTable, "role_id", func(m *RoleUser) *int64 { return &m.RoleID }),
-	GrantedBy: orm.NewColumn(roleUsersTable, "granted_by", func(m *RoleUser) *string { return &m.GrantedBy }),
-	CreatedAt: orm.NewColumn(roleUsersTable, "created_at", func(m *RoleUser) *time.Time { return &m.CreatedAt }),
-	UpdatedAt: orm.NewColumn(roleUsersTable, "updated_at", func(m *RoleUser) *time.Time { return &m.UpdatedAt }),
+	UserID:    orm.NewColumn(roleUsersTable, roleUsersTableUserIDColumn, func(m *RoleUser) *int64 { return &m.UserID }),
+	RoleID:    orm.NewColumn(roleUsersTable, roleUsersTableRoleIDColumn, func(m *RoleUser) *int64 { return &m.RoleID }),
+	GrantedBy: orm.NewColumn(roleUsersTable, roleUsersTableGrantedByColumn, func(m *RoleUser) *string { return &m.GrantedBy }),
+	CreatedAt: orm.NewColumn(roleUsersTable, roleUsersTableCreatedAtColumn, func(m *RoleUser) *time.Time { return &m.CreatedAt }),
+	UpdatedAt: orm.NewColumn(roleUsersTable, roleUsersTableUpdatedAtColumn, func(m *RoleUser) *time.Time { return &m.UpdatedAt }),
 }
 
 // RoleUserQuery is a query over role_user, for scopes:
 // func(q RoleUserQuery) RoleUserQuery.
 type RoleUserQuery = orm.Query[RoleUser, orm.NoKey]
 
+const (
+	tagsTableName       = "tags"
+	tagsTableIDColumn   = "id"
+	tagsTableNameColumn = "name"
+)
+
+const (
+	tagsTableIDField = iota
+	tagsTableNameField
+)
+
 var tagsTable = &orm.Table[Tag, int64]{
-	Name:       "tags",
-	PrimaryKey: "id",
+	Name:       tagsTableName,
+	PrimaryKey: tagsTableIDColumn,
 	KeyType:    orm.KeyAutoIncrement,
-	Columns:    []string{"id", "name"},
+	Columns:    []string{tagsTableIDColumn, tagsTableNameColumn},
 	Field: func(m *Tag, i int) any {
 		switch i {
-		case 0:
+		case tagsTableIDField:
 			return &m.ID
-		case 1:
+		case tagsTableNameField:
 			return &m.Name
 		}
 		return nil
@@ -379,24 +497,37 @@ type TagsSchema struct {
 // Tags.Query(), Tags.Find(id), Tags.Where(Tags.ID...) ...
 var Tags = TagsSchema{
 	Table: tagsTable,
-	ID:    orm.NewColumn(tagsTable, "id", func(m *Tag) *int64 { return &m.ID }),
-	Name:  orm.NewColumn(tagsTable, "name", func(m *Tag) *string { return &m.Name }),
+	ID:    orm.NewColumn(tagsTable, tagsTableIDColumn, func(m *Tag) *int64 { return &m.ID }),
+	Name:  orm.NewColumn(tagsTable, tagsTableNameColumn, func(m *Tag) *string { return &m.Name }),
 }
 
 // TagQuery is a query over tags, for scopes:
 // func(q TagQuery) TagQuery.
 type TagQuery = orm.Query[Tag, int64]
 
+const (
+	taggablesTableName               = "taggables"
+	taggablesTableTagIDColumn        = "tag_id"
+	taggablesTableTaggableIDColumn   = "taggable_id"
+	taggablesTableTaggableTypeColumn = "taggable_type"
+)
+
+const (
+	taggablesTableTagIDField = iota
+	taggablesTableTaggableIDField
+	taggablesTableTaggableTypeField
+)
+
 var taggablesTable = &orm.Table[Taggable, orm.NoKey]{
-	Name:    "taggables",
-	Columns: []string{"tag_id", "taggable_id", "taggable_type"},
+	Name:    taggablesTableName,
+	Columns: []string{taggablesTableTagIDColumn, taggablesTableTaggableIDColumn, taggablesTableTaggableTypeColumn},
 	Field: func(m *Taggable, i int) any {
 		switch i {
-		case 0:
+		case taggablesTableTagIDField:
 			return &m.TagID
-		case 1:
+		case taggablesTableTaggableIDField:
 			return &m.TaggableID
-		case 2:
+		case taggablesTableTaggableTypeField:
 			return &m.TaggableType
 		}
 		return nil
@@ -419,56 +550,93 @@ type TaggablesSchema struct {
 // Taggables.Query(), Taggables.Find(id), Taggables.Where(Taggables.TagID...) ...
 var Taggables = TaggablesSchema{
 	Table:        taggablesTable,
-	TagID:        orm.NewColumn(taggablesTable, "tag_id", func(m *Taggable) *int64 { return &m.TagID }),
-	TaggableID:   orm.NewColumn(taggablesTable, "taggable_id", func(m *Taggable) *int64 { return &m.TaggableID }),
-	TaggableType: orm.NewColumn(taggablesTable, "taggable_type", func(m *Taggable) *string { return &m.TaggableType }),
+	TagID:        orm.NewColumn(taggablesTable, taggablesTableTagIDColumn, func(m *Taggable) *int64 { return &m.TagID }),
+	TaggableID:   orm.NewColumn(taggablesTable, taggablesTableTaggableIDColumn, func(m *Taggable) *int64 { return &m.TaggableID }),
+	TaggableType: orm.NewColumn(taggablesTable, taggablesTableTaggableTypeColumn, func(m *Taggable) *string { return &m.TaggableType }),
 }
 
 // TaggableQuery is a query over taggables, for scopes:
 // func(q TaggableQuery) TaggableQuery.
 type TaggableQuery = orm.Query[Taggable, orm.NoKey]
 
+const (
+	usersTableName                  = "users"
+	usersTableIDColumn              = "id"
+	usersTableCountryIDColumn       = "country_id"
+	usersTableNameColumn            = "name"
+	usersTableEmailColumn           = "email"
+	usersTableActiveColumn          = "active"
+	usersTableKarmaColumn           = "karma"
+	usersTableSettingsColumn        = "settings"
+	usersTableCreatedAtColumn       = "created_at"
+	usersTableUpdatedAtColumn       = "updated_at"
+	usersTableDeletedAtColumn       = "deleted_at"
+	usersTablePostsCountColumn      = "posts_count"
+	usersTablePostViewsColumn       = "post_views"
+	usersTableHasAvatarColumn       = "has_avatar"
+	usersTableLatestPostTitleColumn = "latest_post_title"
+	usersTableAvgPostViewsColumn    = "avg_post_views"
+)
+
+const (
+	usersTableIDField = iota
+	usersTableCountryIDField
+	usersTableNameField
+	usersTableEmailField
+	usersTableActiveField
+	usersTableKarmaField
+	usersTableSettingsField
+	usersTableCreatedAtField
+	usersTableUpdatedAtField
+	usersTableDeletedAtField
+	usersTablePostsCountField
+	usersTablePostViewsField
+	usersTableHasAvatarField
+	usersTableLatestPostTitleField
+	usersTableAvgPostViewsField
+)
+
 var usersTable = &orm.Table[User, int64]{
-	Name:           "users",
-	PrimaryKey:     "id",
+	Name:           usersTableName,
+	PrimaryKey:     usersTableIDColumn,
 	KeyType:        orm.KeyAutoIncrement,
-	CreatedAt:      "created_at",
-	UpdatedAt:      "updated_at",
-	DeletedAt:      "deleted_at",
-	NullZero:       []string{"country_id"},
-	Columns:        []string{"id", "country_id", "name", "email", "active", "karma", "settings", "created_at", "updated_at", "deleted_at"},
-	VirtualColumns: []string{"posts_count", "post_views", "has_avatar", "latest_post_title", "avg_post_views"},
+	CreatedAt:      usersTableCreatedAtColumn,
+	UpdatedAt:      usersTableUpdatedAtColumn,
+	DeletedAt:      usersTableDeletedAtColumn,
+	NullZero:       []string{usersTableCountryIDColumn},
+	Columns:        []string{usersTableIDColumn, usersTableCountryIDColumn, usersTableNameColumn, usersTableEmailColumn, usersTableActiveColumn, usersTableKarmaColumn, usersTableSettingsColumn, usersTableCreatedAtColumn, usersTableUpdatedAtColumn, usersTableDeletedAtColumn},
+	VirtualColumns: []string{usersTablePostsCountColumn, usersTablePostViewsColumn, usersTableHasAvatarColumn, usersTableLatestPostTitleColumn, usersTableAvgPostViewsColumn},
 	Field: func(m *User, i int) any {
 		switch i {
-		case 0:
+		case usersTableIDField:
 			return &m.ID
-		case 1:
+		case usersTableCountryIDField:
 			return &m.CountryID
-		case 2:
+		case usersTableNameField:
 			return &m.Name
-		case 3:
+		case usersTableEmailField:
 			return &m.Email
-		case 4:
+		case usersTableActiveField:
 			return &m.Active
-		case 5:
+		case usersTableKarmaField:
 			return &m.Karma
-		case 6:
+		case usersTableSettingsField:
 			return &m.Settings
-		case 7:
+		case usersTableCreatedAtField:
 			return &m.CreatedAt
-		case 8:
+		case usersTableUpdatedAtField:
 			return &m.UpdatedAt
-		case 9:
+		case usersTableDeletedAtField:
 			return &m.DeletedAt
-		case 10:
+		case usersTablePostsCountField:
 			return &m.PostsCount
-		case 11:
+		case usersTablePostViewsField:
 			return &m.PostViews
-		case 12:
+		case usersTableHasAvatarField:
 			return &m.HasAvatar
-		case 13:
+		case usersTableLatestPostTitleField:
 			return &m.LatestPostTitle
-		case 14:
+		case usersTableAvgPostViewsField:
 			return &m.AvgPostViews
 		}
 		return nil
@@ -515,37 +683,48 @@ type UsersSchema struct {
 // Users.Query(), Users.Find(id), Users.Where(Users.ID...) ...
 var Users = UsersSchema{
 	Table:           usersTable,
-	ID:              orm.NewColumn(usersTable, "id", func(m *User) *int64 { return &m.ID }),
-	CountryID:       orm.NewColumn(usersTable, "country_id", func(m *User) *int64 { return &m.CountryID }),
-	Name:            orm.NewColumn(usersTable, "name", func(m *User) *string { return &m.Name }),
-	Email:           orm.NewColumn(usersTable, "email", func(m *User) *string { return &m.Email }),
-	Active:          orm.NewColumn(usersTable, "active", func(m *User) *bool { return &m.Active }),
-	Karma:           orm.NewColumn(usersTable, "karma", func(m *User) *int { return &m.Karma }),
-	Settings:        orm.NewColumn(usersTable, "settings", func(m *User) *orm.JSON[Settings] { return &m.Settings }),
-	CreatedAt:       orm.NewColumn(usersTable, "created_at", func(m *User) *time.Time { return &m.CreatedAt }),
-	UpdatedAt:       orm.NewColumn(usersTable, "updated_at", func(m *User) *time.Time { return &m.UpdatedAt }),
-	DeletedAt:       orm.NewColumn(usersTable, "deleted_at", func(m *User) **time.Time { return &m.DeletedAt }),
-	PostsCount:      orm.NewVirtualColumn(usersTable, "posts_count", func(m *User) *int64 { return &m.PostsCount }),
-	PostViews:       orm.NewVirtualColumn(usersTable, "post_views", func(m *User) *int64 { return &m.PostViews }),
-	HasAvatar:       orm.NewVirtualColumn(usersTable, "has_avatar", func(m *User) *bool { return &m.HasAvatar }),
-	LatestPostTitle: orm.NewVirtualColumn(usersTable, "latest_post_title", func(m *User) *string { return &m.LatestPostTitle }),
-	AvgPostViews:    orm.NewVirtualColumn(usersTable, "avg_post_views", func(m *User) *float64 { return &m.AvgPostViews }),
+	ID:              orm.NewColumn(usersTable, usersTableIDColumn, func(m *User) *int64 { return &m.ID }),
+	CountryID:       orm.NewColumn(usersTable, usersTableCountryIDColumn, func(m *User) *int64 { return &m.CountryID }),
+	Name:            orm.NewColumn(usersTable, usersTableNameColumn, func(m *User) *string { return &m.Name }),
+	Email:           orm.NewColumn(usersTable, usersTableEmailColumn, func(m *User) *string { return &m.Email }),
+	Active:          orm.NewColumn(usersTable, usersTableActiveColumn, func(m *User) *bool { return &m.Active }),
+	Karma:           orm.NewColumn(usersTable, usersTableKarmaColumn, func(m *User) *int { return &m.Karma }),
+	Settings:        orm.NewColumn(usersTable, usersTableSettingsColumn, func(m *User) *orm.JSON[Settings] { return &m.Settings }),
+	CreatedAt:       orm.NewColumn(usersTable, usersTableCreatedAtColumn, func(m *User) *time.Time { return &m.CreatedAt }),
+	UpdatedAt:       orm.NewColumn(usersTable, usersTableUpdatedAtColumn, func(m *User) *time.Time { return &m.UpdatedAt }),
+	DeletedAt:       orm.NewColumn(usersTable, usersTableDeletedAtColumn, func(m *User) **time.Time { return &m.DeletedAt }),
+	PostsCount:      orm.NewVirtualColumn(usersTable, usersTablePostsCountColumn, func(m *User) *int64 { return &m.PostsCount }),
+	PostViews:       orm.NewVirtualColumn(usersTable, usersTablePostViewsColumn, func(m *User) *int64 { return &m.PostViews }),
+	HasAvatar:       orm.NewVirtualColumn(usersTable, usersTableHasAvatarColumn, func(m *User) *bool { return &m.HasAvatar }),
+	LatestPostTitle: orm.NewVirtualColumn(usersTable, usersTableLatestPostTitleColumn, func(m *User) *string { return &m.LatestPostTitle }),
+	AvgPostViews:    orm.NewVirtualColumn(usersTable, usersTableAvgPostViewsColumn, func(m *User) *float64 { return &m.AvgPostViews }),
 }
 
 // UserQuery is a query over users, for scopes:
 // func(q UserQuery) UserQuery.
 type UserQuery = orm.Query[User, int64]
 
+const (
+	videosTableName        = "videos"
+	videosTableIDColumn    = "id"
+	videosTableTitleColumn = "title"
+)
+
+const (
+	videosTableIDField = iota
+	videosTableTitleField
+)
+
 var videosTable = &orm.Table[Video, int64]{
-	Name:       "videos",
-	PrimaryKey: "id",
+	Name:       videosTableName,
+	PrimaryKey: videosTableIDColumn,
 	KeyType:    orm.KeyAutoIncrement,
-	Columns:    []string{"id", "title"},
+	Columns:    []string{videosTableIDColumn, videosTableTitleColumn},
 	Field: func(m *Video, i int) any {
 		switch i {
-		case 0:
+		case videosTableIDField:
 			return &m.ID
-		case 1:
+		case videosTableTitleField:
 			return &m.Title
 		}
 		return nil
@@ -566,8 +745,8 @@ type VideosSchema struct {
 // Videos.Query(), Videos.Find(id), Videos.Where(Videos.ID...) ...
 var Videos = VideosSchema{
 	Table: videosTable,
-	ID:    orm.NewColumn(videosTable, "id", func(m *Video) *int64 { return &m.ID }),
-	Title: orm.NewColumn(videosTable, "title", func(m *Video) *string { return &m.Title }),
+	ID:    orm.NewColumn(videosTable, videosTableIDColumn, func(m *Video) *int64 { return &m.ID }),
+	Title: orm.NewColumn(videosTable, videosTableTitleColumn, func(m *Video) *string { return &m.Title }),
 }
 
 // VideoQuery is a query over videos, for scopes:

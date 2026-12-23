@@ -72,6 +72,8 @@ func TestRefusals(t *testing.T) {
 		{"duplicate field through an embedding", "type Named struct {\n\tName string `db:\"title\"`\n}\n\n//orm:table users\ntype User struct {\n\torm.Model\n\tNamed\n\tID int64 `db:\"id\"`\n\tName string `db:\"name\"`\n}\n", "two column fields are named Name"},
 		{"two models on one schema", "//orm:table users\ntype User struct {\n\torm.Model\n\tID int64 `db:\"id\"`\n}\n\n//orm:table users\ntype Member struct {\n\torm.Model\n\tID int64 `db:\"id\"`\n}\n", "generates Users, which"},
 		{"generated name already declared", "var Users = 1\n\n//orm:table users\ntype User struct {\n\torm.Model\n\tID int64 `db:\"id\"`\n}\n", "already declares"},
+		{"generated column constant already declared", "const usersTableIDColumn = \"id\"\n\n//orm:table users\ntype User struct {\n\torm.Model\n\tID int64 `db:\"id\"`\n}\n", "usersTableIDColumn"},
+		{"generated field index already declared", "var usersTableIDField int\n\n//orm:table users\ntype User struct {\n\torm.Model\n\tID int64 `db:\"id\"`\n}\n", "usersTableIDField"},
 		{"no tagged fields", "//orm:table users\ntype User struct {\n\torm.Model\n}\n", "no db-tagged fields"},
 		{"no orm.Model", "//orm:table users\ntype User struct {\n\tID int64 `db:\"id\"`\n}\n", "must embed orm.Model"},
 		{"table _", "//orm:table _\ntype User struct {\n\torm.Model\n\tID int64 `db:\"id\"`\n}\n", "set schema=<Name>"},

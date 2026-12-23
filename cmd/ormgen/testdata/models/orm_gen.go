@@ -9,18 +9,31 @@ import (
 	"time"
 )
 
+const (
+	aliasesTableName       = "aliases"
+	aliasesTableIDColumn   = "id"
+	aliasesTableTagsColumn = "tags"
+	aliasesTableVecColumn  = "vec"
+)
+
+const (
+	aliasesTableIDField = iota
+	aliasesTableTagsField
+	aliasesTableVecField
+)
+
 var aliasesTable = &orm.Table[Alias, int64]{
-	Name:       "aliases",
-	PrimaryKey: "id",
+	Name:       aliasesTableName,
+	PrimaryKey: aliasesTableIDColumn,
 	KeyType:    orm.KeyAutoIncrement,
-	Columns:    []string{"id", "tags", "vec"},
+	Columns:    []string{aliasesTableIDColumn, aliasesTableTagsColumn, aliasesTableVecColumn},
 	Field: func(m *Alias, i int) any {
 		switch i {
-		case 0:
+		case aliasesTableIDField:
 			return &m.ID
-		case 1:
+		case aliasesTableTagsField:
 			return &m.Tags
-		case 2:
+		case aliasesTableVecField:
 			return &m.Vec
 		}
 		return nil
@@ -43,23 +56,32 @@ type AliasesSchema struct {
 // Aliases.Query(), Aliases.Find(id), Aliases.Where(Aliases.ID...) ...
 var Aliases = AliasesSchema{
 	Table: aliasesTable,
-	ID:    orm.NewColumn(aliasesTable, "id", func(m *Alias) *int64 { return &m.ID }),
-	Tags:  orm.NewColumn(aliasesTable, "tags", func(m *Alias) *orm.JSON[[]string] { return &m.Tags }),
-	Vec:   orm.NewColumn(aliasesTable, "vec", func(m *Alias) *orm.Vector[orm.D3] { return &m.Vec }),
+	ID:    orm.NewColumn(aliasesTable, aliasesTableIDColumn, func(m *Alias) *int64 { return &m.ID }),
+	Tags:  orm.NewColumn(aliasesTable, aliasesTableTagsColumn, func(m *Alias) *orm.JSON[[]string] { return &m.Tags }),
+	Vec:   orm.NewColumn(aliasesTable, aliasesTableVecColumn, func(m *Alias) *orm.Vector[orm.D3] { return &m.Vec }),
 }
 
 // AliasQuery is a query over aliases, for scopes:
 // func(q AliasQuery) AliasQuery.
 type AliasQuery = orm.Query[Alias, int64]
 
+const (
+	countersTableName     = "counters"
+	countersTableIDColumn = "id"
+)
+
+const (
+	countersTableIDField = iota
+)
+
 var countersTable = &orm.Table[Counter, uint32]{
-	Name:       "counters",
-	PrimaryKey: "id",
+	Name:       countersTableName,
+	PrimaryKey: countersTableIDColumn,
 	KeyType:    orm.KeyAutoIncrement,
-	Columns:    []string{"id"},
+	Columns:    []string{countersTableIDColumn},
 	Field: func(m *Counter, i int) any {
 		switch i {
-		case 0:
+		case countersTableIDField:
 			return &m.ID
 		}
 		return nil
@@ -78,23 +100,34 @@ type CountersSchema struct {
 // Counters.Query(), Counters.Find(id), Counters.Where(Counters.ID...) ...
 var Counters = CountersSchema{
 	Table: countersTable,
-	ID:    orm.NewColumn(countersTable, "id", func(m *Counter) *uint32 { return &m.ID }),
+	ID:    orm.NewColumn(countersTable, countersTableIDColumn, func(m *Counter) *uint32 { return &m.ID }),
 }
 
 // CounterQuery is a query over counters, for scopes:
 // func(q CounterQuery) CounterQuery.
 type CounterQuery = orm.Query[Counter, uint32]
 
+const (
+	printsTableName            = "fingerprints"
+	printsTablePrintColumn     = "print"
+	printsTableCreatedAtColumn = "created_at"
+)
+
+const (
+	printsTablePrintField = iota
+	printsTableCreatedAtField
+)
+
 var printsTable = &orm.Table[Fingerprinted, Fingerprint]{
-	Name:       "fingerprints",
-	PrimaryKey: "print",
+	Name:       printsTableName,
+	PrimaryKey: printsTablePrintColumn,
 	KeyType:    orm.KeyManual,
-	Columns:    []string{"print", "created_at"},
+	Columns:    []string{printsTablePrintColumn, printsTableCreatedAtColumn},
 	Field: func(m *Fingerprinted, i int) any {
 		switch i {
-		case 0:
+		case printsTablePrintField:
 			return &m.Print
-		case 1:
+		case printsTableCreatedAtField:
 			return &m.CreatedAt
 		}
 		return nil
@@ -115,20 +148,29 @@ type PrintsSchema struct {
 // Prints.Query(), Prints.Find(id), Prints.Where(Prints.Print...) ...
 var Prints = PrintsSchema{
 	Table:     printsTable,
-	Print:     orm.NewColumn(printsTable, "print", func(m *Fingerprinted) *Fingerprint { return &m.Print }),
-	CreatedAt: orm.NewColumn(printsTable, "created_at", func(m *Fingerprinted) *time.Time { return &m.CreatedAt }),
+	Print:     orm.NewColumn(printsTable, printsTablePrintColumn, func(m *Fingerprinted) *Fingerprint { return &m.Print }),
+	CreatedAt: orm.NewColumn(printsTable, printsTableCreatedAtColumn, func(m *Fingerprinted) *time.Time { return &m.CreatedAt }),
 }
 
 // FingerprintedQuery is a query over fingerprints, for scopes:
 // func(q FingerprintedQuery) FingerprintedQuery.
 type FingerprintedQuery = orm.Query[Fingerprinted, Fingerprint]
 
+const (
+	logsTableName       = "logs"
+	logsTableLineColumn = "line"
+)
+
+const (
+	logsTableLineField = iota
+)
+
 var logsTable = &orm.Table[Log, orm.NoKey]{
-	Name:    "logs",
-	Columns: []string{"line"},
+	Name:    logsTableName,
+	Columns: []string{logsTableLineColumn},
 	Field: func(m *Log, i int) any {
 		switch i {
-		case 0:
+		case logsTableLineField:
 			return &m.Line
 		}
 		return nil
@@ -147,21 +189,30 @@ type LogsSchema struct {
 // Logs.Query(), Logs.Find(id), Logs.Where(Logs.Line...) ...
 var Logs = LogsSchema{
 	Table: logsTable,
-	Line:  orm.NewColumn(logsTable, "line", func(m *Log) *string { return &m.Line }),
+	Line:  orm.NewColumn(logsTable, logsTableLineColumn, func(m *Log) *string { return &m.Line }),
 }
 
 // LogQuery is a query over logs, for scopes:
 // func(q LogQuery) LogQuery.
 type LogQuery = orm.Query[Log, orm.NoKey]
 
+const (
+	nullablesTableName     = "nullables"
+	nullablesTableIDColumn = "id"
+)
+
+const (
+	nullablesTableIDField = iota
+)
+
 var nullablesTable = &orm.Table[Nullable, sql.NullInt64]{
-	Name:       "nullables",
-	PrimaryKey: "id",
+	Name:       nullablesTableName,
+	PrimaryKey: nullablesTableIDColumn,
 	KeyType:    orm.KeyManual,
-	Columns:    []string{"id"},
+	Columns:    []string{nullablesTableIDColumn},
 	Field: func(m *Nullable, i int) any {
 		switch i {
-		case 0:
+		case nullablesTableIDField:
 			return &m.ID
 		}
 		return nil
@@ -180,23 +231,34 @@ type NullablesSchema struct {
 // Nullables.Query(), Nullables.Find(id), Nullables.Where(Nullables.ID...) ...
 var Nullables = NullablesSchema{
 	Table: nullablesTable,
-	ID:    orm.NewColumn(nullablesTable, "id", func(m *Nullable) *sql.NullInt64 { return &m.ID }),
+	ID:    orm.NewColumn(nullablesTable, nullablesTableIDColumn, func(m *Nullable) *sql.NullInt64 { return &m.ID }),
 }
 
 // NullableQuery is a query over nullables, for scopes:
 // func(q NullableQuery) NullableQuery.
 type NullableQuery = orm.Query[Nullable, sql.NullInt64]
 
+const (
+	tokensTableName        = "tokens"
+	tokensTableTokenColumn = "token"
+	tokensTableValueColumn = "value"
+)
+
+const (
+	tokensTableTokenField = iota
+	tokensTableValueField
+)
+
 var tokensTable = &orm.Table[Token, string]{
-	Name:       "tokens",
-	PrimaryKey: "token",
+	Name:       tokensTableName,
+	PrimaryKey: tokensTableTokenColumn,
 	KeyType:    orm.KeyUUID,
-	Columns:    []string{"token", "value"},
+	Columns:    []string{tokensTableTokenColumn, tokensTableValueColumn},
 	Field: func(m *Token, i int) any {
 		switch i {
-		case 0:
+		case tokensTableTokenField:
 			return &m.Token
-		case 1:
+		case tokensTableValueField:
 			return &m.Value
 		}
 		return nil
@@ -217,44 +279,70 @@ type TokensSchema struct {
 // Tokens.Query(), Tokens.Find(id), Tokens.Where(Tokens.Token...) ...
 var Tokens = TokensSchema{
 	Table: tokensTable,
-	Token: orm.NewColumn(tokensTable, "token", func(m *Token) *string { return &m.Token }),
-	Value: orm.NewColumn(tokensTable, "value", func(m *Token) *int { return &m.Value }),
+	Token: orm.NewColumn(tokensTable, tokensTableTokenColumn, func(m *Token) *string { return &m.Token }),
+	Value: orm.NewColumn(tokensTable, tokensTableValueColumn, func(m *Token) *int { return &m.Value }),
 }
 
 // TokenQuery is a query over tokens, for scopes:
 // func(q TokenQuery) TokenQuery.
 type TokenQuery = orm.Query[Token, string]
 
+const (
+	usersTableName            = "users"
+	usersTableConnection      = "main"
+	usersTableMorphAlias      = "user"
+	usersTableTimePrecision   = 3
+	usersTableCreatedAtColumn = "created_at"
+	usersTableUpdatedAtColumn = "updated_at"
+	usersTableIDColumn        = "id"
+	usersTableCountryIDColumn = "country_id"
+	usersTableKindColumn      = "kind"
+	usersTableDeletedAtColumn = "deleted_at"
+	usersTablePostsColumn     = "posts_count"
+	usersTableMetaColumn      = "meta"
+)
+
+const (
+	usersTableCreatedAtField = iota
+	usersTableUpdatedAtField
+	usersTableIDField
+	usersTableCountryIDField
+	usersTableKindField
+	usersTableDeletedAtField
+	usersTableMetaField
+	usersTablePostsField
+)
+
 var usersTable = &orm.Table[User, UserID]{
-	Name:           "users",
-	Connection:     "main",
-	PrimaryKey:     "id",
+	Name:           usersTableName,
+	Connection:     usersTableConnection,
+	PrimaryKey:     usersTableIDColumn,
 	KeyType:        orm.KeyAutoIncrement,
-	CreatedAt:      "created_at",
-	UpdatedAt:      "updated_at",
-	DeletedAt:      "deleted_at",
-	MorphAlias:     "user",
-	TimePrecision:  3,
-	NullZero:       []string{"country_id"},
-	Columns:        []string{"created_at", "updated_at", "id", "country_id", "kind", "deleted_at", "meta"},
-	VirtualColumns: []string{"posts_count"},
+	CreatedAt:      usersTableCreatedAtColumn,
+	UpdatedAt:      usersTableUpdatedAtColumn,
+	DeletedAt:      usersTableDeletedAtColumn,
+	MorphAlias:     usersTableMorphAlias,
+	TimePrecision:  usersTableTimePrecision,
+	NullZero:       []string{usersTableCountryIDColumn},
+	Columns:        []string{usersTableCreatedAtColumn, usersTableUpdatedAtColumn, usersTableIDColumn, usersTableCountryIDColumn, usersTableKindColumn, usersTableDeletedAtColumn, usersTableMetaColumn},
+	VirtualColumns: []string{usersTablePostsColumn},
 	Field: func(m *User, i int) any {
 		switch i {
-		case 0:
+		case usersTableCreatedAtField:
 			return &m.Timestamps.CreatedAt
-		case 1:
+		case usersTableUpdatedAtField:
 			return &m.Timestamps.UpdatedAt
-		case 2:
+		case usersTableIDField:
 			return &m.ID
-		case 3:
+		case usersTableCountryIDField:
 			return &m.CountryID
-		case 4:
+		case usersTableKindField:
 			return &m.Kind
-		case 5:
+		case usersTableDeletedAtField:
 			return &m.DeletedAt
-		case 6:
+		case usersTableMetaField:
 			return &m.Meta
-		case 7:
+		case usersTablePostsField:
 			return &m.Posts
 		}
 		return nil
@@ -289,14 +377,14 @@ type UsersSchema struct {
 // Users.Query(), Users.Find(id), Users.Where(Users.CreatedAt...) ...
 var Users = UsersSchema{
 	Table:     usersTable,
-	CreatedAt: orm.NewColumn(usersTable, "created_at", func(m *User) *time.Time { return &m.Timestamps.CreatedAt }),
-	UpdatedAt: orm.NewColumn(usersTable, "updated_at", func(m *User) *time.Time { return &m.Timestamps.UpdatedAt }),
-	ID:        orm.NewColumn(usersTable, "id", func(m *User) *UserID { return &m.ID }),
-	CountryID: orm.NewColumn(usersTable, "country_id", func(m *User) *int64 { return &m.CountryID }),
-	Kind:      orm.NewColumn(usersTable, "kind", func(m *User) *kinds.Kind { return &m.Kind }),
-	DeletedAt: orm.NewColumn(usersTable, "deleted_at", func(m *User) **time.Time { return &m.DeletedAt }),
-	Posts:     orm.NewVirtualColumn(usersTable, "posts_count", func(m *User) *int64 { return &m.Posts }),
-	Meta: orm.NewColumn(usersTable, "meta", func(m *User) *orm.JSON[struct {
+	CreatedAt: orm.NewColumn(usersTable, usersTableCreatedAtColumn, func(m *User) *time.Time { return &m.Timestamps.CreatedAt }),
+	UpdatedAt: orm.NewColumn(usersTable, usersTableUpdatedAtColumn, func(m *User) *time.Time { return &m.Timestamps.UpdatedAt }),
+	ID:        orm.NewColumn(usersTable, usersTableIDColumn, func(m *User) *UserID { return &m.ID }),
+	CountryID: orm.NewColumn(usersTable, usersTableCountryIDColumn, func(m *User) *int64 { return &m.CountryID }),
+	Kind:      orm.NewColumn(usersTable, usersTableKindColumn, func(m *User) *kinds.Kind { return &m.Kind }),
+	DeletedAt: orm.NewColumn(usersTable, usersTableDeletedAtColumn, func(m *User) **time.Time { return &m.DeletedAt }),
+	Posts:     orm.NewVirtualColumn(usersTable, usersTablePostsColumn, func(m *User) *int64 { return &m.Posts }),
+	Meta: orm.NewColumn(usersTable, usersTableMetaColumn, func(m *User) *orm.JSON[struct {
 		A int "json:\"a\""
 	}] { return &m.Meta }),
 }

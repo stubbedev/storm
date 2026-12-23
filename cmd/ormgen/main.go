@@ -47,9 +47,18 @@ import (
 	"path/filepath"
 )
 
+const (
+	flagDir           = "dir"
+	flagOut           = "out"
+	defaultOut        = "orm_gen.go"
+	usageDir          = "package directory to scan"
+	usageOut          = "output file name, relative to -" + flagDir
+	errFmtOutNotInDir = errPrefix + "-" + flagOut + " %q must be a file name in -" + flagDir
+)
+
 func main() {
-	dir := flag.String("dir", ".", "package directory to scan")
-	out := flag.String("out", "orm_gen.go", "output file name, relative to -dir")
+	dir := flag.String(flagDir, currentDir, usageDir)
+	out := flag.String(flagOut, defaultOut, usageOut)
 	flag.Parse()
 	src, err := generate(*dir, *out)
 	if err != nil {
@@ -63,7 +72,7 @@ func main() {
 // generate returns the source ormgen writes to out for the package in dir.
 func generate(dir, out string) ([]byte, error) {
 	if filepath.Base(out) != out {
-		return nil, fmt.Errorf("ormgen: -out %q must be a file name in -dir", out)
+		return nil, fmt.Errorf(errFmtOutNotInDir, out)
 	}
 	l, err := load(dir, out)
 	if err != nil {
