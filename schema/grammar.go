@@ -129,7 +129,10 @@ func (g grammar) pick(sqlite, postgres, mysql string) string {
 }
 
 func (g grammar) quote(id string) string {
-	if g.mysqlFamily() || g.engine == engineClickHouse {
+	switch {
+	case g.engine == engineClickHouse:
+		return "`" + strings.NewReplacer("`", "``", `\`, `\\`).Replace(id) + "`"
+	case g.mysqlFamily():
 		return "`" + strings.ReplaceAll(id, "`", "``") + "`"
 	}
 	return `"` + strings.ReplaceAll(id, `"`, `""`) + `"`

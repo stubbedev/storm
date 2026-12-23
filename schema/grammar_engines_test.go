@@ -85,6 +85,21 @@ func failed(t *testing.T, what string, err error, fragments ...string) {
 	}
 }
 
+func TestQuoteEscapesForTheEngine(t *testing.T) {
+	cases := []struct {
+		g    grammar
+		id   string
+		want string
+	}{
+		{clickhouseG, "a`b\\", "`a``b\\\\`"},
+		{mysqlG, "a`b\\", "`a``b\\`"},
+		{postgresG, `a"b\`, `"a""b\"`},
+	}
+	for _, c := range cases {
+		want(t, string(c.g.engine)+" quote "+c.id, c.g.quote(c.id), c.want)
+	}
+}
+
 func TestClickHouseGrammar(t *testing.T) {
 	stmts := mustCreate(t, clickhouseG, "events", func(t *Blueprint) {
 		t.UUIDPrimary()

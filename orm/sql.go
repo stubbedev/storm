@@ -61,7 +61,7 @@ func (b *SQL) Ident(name string) {
 					map[bool]string{true: "characters", false: "bytes"}[chars], part))
 			}
 		}
-		writeQuoted(&b.sb, b.Dialect.IdentQuote(), part)
+		writeQuoted(&b.sb, b.Dialect, part)
 	}
 }
 

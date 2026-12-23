@@ -749,20 +749,25 @@ func fn(b *SQL, name string, e AnyExpr) {
 
 func quoteIdent(d Dialect, id string) string {
 	var sb strings.Builder
-	writeQuoted(&sb, d.IdentQuote(), id)
+	writeQuoted(&sb, d, id)
 	return sb.String()
 }
 
-func writeQuoted(sb *strings.Builder, quote byte, id string) {
+func writeQuoted(sb *strings.Builder, d Dialect, id string) {
+	quote := d.IdentQuote()
+	escaped := string(quote)
+	if lexiconOf(d).backslashEscapes(quote) {
+		escaped += `\`
+	}
 	sb.Grow(len(id) + 2)
 	sb.WriteByte(quote)
 	for {
-		i := strings.IndexByte(id, quote)
+		i := strings.IndexAny(id, escaped)
 		if i < 0 {
 			break
 		}
 		sb.WriteString(id[:i+1])
-		sb.WriteByte(quote)
+		sb.WriteByte(id[i])
 		id = id[i+1:]
 	}
 	sb.WriteString(id)

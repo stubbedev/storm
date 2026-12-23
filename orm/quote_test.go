@@ -12,6 +12,8 @@ func TestIdentEscapesEmbeddedQuotes(t *testing.T) {
 		{Postgres, `we"ird.co""l`, `"we""ird"."co""""l"`},
 		{MySQL, "we`ird.*", "`we``ird`.*"},
 		{clickhouseDialect{}, "`", "````"},
+		{ClickHouse, `a\`, "`a\\\\`"},
+		{MySQL, `a\`, "`a\\`"},
 	}
 	for _, c := range cases {
 		b := &SQL{Dialect: c.dialect}
