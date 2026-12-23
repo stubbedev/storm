@@ -13,7 +13,98 @@ package migrations
 import (
 	"context"
 
+	"github.com/stubbedev/storm/internal/engine"
+	"github.com/stubbedev/storm/orm"
 	"github.com/stubbedev/storm/schema"
+)
+
+const AuditConnection = "audit"
+
+const (
+	createCountries       = "2026_01_01_000000_create_countries_table"
+	createUsers           = "2026_01_01_000001_create_users_table"
+	createPosts           = "2026_01_01_000002_create_posts_table"
+	createVideos          = "2026_01_01_000003_create_videos_table"
+	createComments        = "2026_01_01_000004_create_comments_table"
+	createRoles           = "2026_01_01_000005_create_roles_table"
+	createRoleUser        = "2026_01_01_000006_create_role_user_table"
+	createTags            = "2026_01_01_000007_create_tags_table"
+	createTaggables       = "2026_01_01_000008_create_taggables_table"
+	createImages          = "2026_01_01_000009_create_images_table"
+	createAuditLog        = "2026_01_01_000010_create_audit_log_table"
+	addPostsTitleFullText = "2026_01_01_000011_add_title_fulltext_to_posts_table"
+)
+
+const (
+	CountriesTable = "countries"
+	CountriesName  = "name"
+)
+
+const (
+	usersTable     = "users"
+	usersCountryID = "country_id"
+	usersName      = "name"
+	usersEmail     = "email"
+	usersActive    = "active"
+	usersKarma     = "karma"
+	usersSettings  = "settings"
+	noKarma        = 0
+)
+
+const (
+	postsTable     = "posts"
+	postsUserID    = "user_id"
+	postsTitle     = "title"
+	postsPublished = "published"
+	postsViews     = "views"
+	noViews        = 0
+)
+
+const (
+	videosTable = "videos"
+	videosTitle = "title"
+)
+
+const (
+	commentsTable         = "comments"
+	commentsCommentable   = "commentable"
+	commentsBody          = "body"
+	commentsTimePrecision = 6
+)
+
+const (
+	rolesTable = "roles"
+	rolesName  = "name"
+)
+
+const (
+	roleUserTable     = "role_user"
+	roleUserUserID    = "user_id"
+	roleUserRoleID    = "role_id"
+	roleUserGrantedBy = "granted_by"
+	noGrantor         = ""
+)
+
+const (
+	tagsTable = "tags"
+	tagsName  = "name"
+)
+
+const (
+	taggablesTable    = "taggables"
+	taggablesTagID    = "tag_id"
+	taggablesTaggable = "taggable"
+)
+
+const (
+	imagesTable     = "images"
+	imagesImageable = "imageable"
+	imagesURL       = "url"
+)
+
+const (
+	auditLogTable  = "audit_log"
+	auditLogAction = "action"
 )
 
 type B = schema.Blueprint
@@ -28,89 +119,89 @@ func create(name, table string, fn func(*B)) schema.Migration {
 
 func init() {
 	schema.Register(
-		create("2026_01_01_000000_create_countries_table", "countries", func(t *B) {
+		create(createCountries, CountriesTable, func(t *B) {
 			t.ID()
-			t.String("name")
+			t.String(CountriesName)
 		}),
-		create("2026_01_01_000001_create_users_table", "users", func(t *B) {
+		create(createUsers, usersTable, func(t *B) {
 			t.ID()
-			t.ForeignID("country_id").Nullable().Constrained("countries").NullOnDelete()
-			t.String("name")
-			t.String("email").Unique()
-			t.Boolean("active").Default(true)
-			t.Integer("karma").Default(0)
-			t.JSONB("settings").Nullable()
+			t.ForeignID(usersCountryID).Nullable().Constrained(CountriesTable).NullOnDelete()
+			t.String(usersName)
+			t.String(usersEmail).Unique()
+			t.Boolean(usersActive).Default(true)
+			t.Integer(usersKarma).Default(noKarma)
+			t.JSONB(usersSettings).Nullable()
 			t.Timestamps()
 			t.SoftDeletes()
-			t.Index("country_id", "id")
+			t.Index(usersCountryID, orm.DefaultKey)
 		}),
-		create("2026_01_01_000002_create_posts_table", "posts", func(t *B) {
+		create(createPosts, postsTable, func(t *B) {
 			t.ID()
-			t.UnsignedBigInteger("user_id").Index()
-			t.String("title")
-			t.Boolean("published").Default(false)
-			t.BigInteger("views").Default(0)
+			t.UnsignedBigInteger(postsUserID).Index()
+			t.String(postsTitle)
+			t.Boolean(postsPublished).Default(false)
+			t.BigInteger(postsViews).Default(noViews)
 			t.Timestamps()
 		}),
 		schema.Migration{
-			Name: "2026_01_01_000011_add_title_fulltext_to_posts_table",
+			Name: addPostsTitleFullText,
 			Up: func(ctx context.Context, s *schema.Builder) error {
-				if driver, err := s.DriverName(ctx); err != nil || driver == "sqlite" {
+				if driver, err := s.DriverName(ctx); err != nil || driver == engine.SQLite {
 					return err // SQLite has no full text indexes; whereFullText falls back to LIKE
 				}
-				return s.Table(ctx, "posts", func(t *B) { t.FullText("title") })
+				return s.Table(ctx, postsTable, func(t *B) { t.FullText(postsTitle) })
 			},
 			Down: func(ctx context.Context, s *schema.Builder) error {
-				if driver, err := s.DriverName(ctx); err != nil || driver == "sqlite" {
+				if driver, err := s.DriverName(ctx); err != nil || driver == engine.SQLite {
 					return err
 				}
-				return s.Table(ctx, "posts", func(t *B) { t.DropFullTextOn("title") })
+				return s.Table(ctx, postsTable, func(t *B) { t.DropFullTextOn(postsTitle) })
 			},
 		},
-		create("2026_01_01_000003_create_videos_table", "videos", func(t *B) {
+		create(createVideos, videosTable, func(t *B) {
 			t.ID()
-			t.String("title")
+			t.String(videosTitle)
 		}),
-		create("2026_01_01_000004_create_comments_table", "comments", func(t *B) {
+		create(createComments, commentsTable, func(t *B) {
 			t.ID()
-			t.Morphs("commentable")
-			t.Text("body")
-			t.Timestamps(6)
+			t.Morphs(commentsCommentable)
+			t.Text(commentsBody)
+			t.Timestamps(commentsTimePrecision)
 		}),
-		create("2026_01_01_000005_create_roles_table", "roles", func(t *B) {
+		create(createRoles, rolesTable, func(t *B) {
 			t.ID()
-			t.String("name").Unique()
+			t.String(rolesName).Unique()
 		}),
-		create("2026_01_01_000006_create_role_user_table", "role_user", func(t *B) {
-			t.ForeignID("user_id").Constrained().CascadeOnDelete()
-			t.ForeignID("role_id").Constrained().CascadeOnDelete()
-			t.String("granted_by").Default("")
+		create(createRoleUser, roleUserTable, func(t *B) {
+			t.ForeignID(roleUserUserID).Constrained().CascadeOnDelete()
+			t.ForeignID(roleUserRoleID).Constrained().CascadeOnDelete()
+			t.String(roleUserGrantedBy).Default(noGrantor)
 			t.Timestamps()
-			t.Primary("user_id", "role_id")
+			t.Primary(roleUserUserID, roleUserRoleID)
 		}),
-		create("2026_01_01_000007_create_tags_table", "tags", func(t *B) {
+		create(createTags, tagsTable, func(t *B) {
 			t.ID()
-			t.String("name").Unique()
+			t.String(tagsName).Unique()
 		}),
-		create("2026_01_01_000008_create_taggables_table", "taggables", func(t *B) {
-			t.ForeignID("tag_id").Constrained().CascadeOnDelete()
-			t.Morphs("taggable")
+		create(createTaggables, taggablesTable, func(t *B) {
+			t.ForeignID(taggablesTagID).Constrained().CascadeOnDelete()
+			t.Morphs(taggablesTaggable)
 		}),
-		create("2026_01_01_000009_create_images_table", "images", func(t *B) {
+		create(createImages, imagesTable, func(t *B) {
 			t.ID()
-			t.Morphs("imageable")
-			t.String("url")
+			t.Morphs(imagesImageable)
+			t.String(imagesURL)
 		}),
 		schema.Migration{
-			Name:       "2026_01_01_000010_create_audit_log_table",
-			Connection: "audit",
+			Name:       createAuditLog,
+			Connection: AuditConnection,
 			Up: func(ctx context.Context, s *schema.Builder) error {
-				return s.Create(ctx, "audit_log", func(t *B) {
+				return s.Create(ctx, auditLogTable, func(t *B) {
 					t.UUIDPrimary()
-					t.String("action")
+					t.String(auditLogAction)
 				})
 			},
-			Down: func(ctx context.Context, s *schema.Builder) error { return s.DropIfExists(ctx, "audit_log") },
+			Down: func(ctx context.Context, s *schema.Builder) error { return s.DropIfExists(ctx, auditLogTable) },
 		},
 	)
 }

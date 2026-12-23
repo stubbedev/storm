@@ -23,16 +23,29 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "modernc.org/sqlite"
 
-	_ "github.com/stubbedev/storm/example/migrations"
+	"github.com/stubbedev/storm/example/migrations"
 	"github.com/stubbedev/storm/orm"
 	"github.com/stubbedev/storm/schema"
 )
 
+const (
+	envDriver       = "DB_DRIVER"
+	envDSN          = "DB_DSN"
+	envAuditDSN     = "DB_AUDIT_DSN"
+	sqliteDriver    = "sqlite"
+	defaultDSN      = "file:example.db?_time_format=sqlite"
+	defaultAuditDSN = "file:example_audit.db?_time_format=sqlite"
+	firstArg        = 1
+	unset           = ""
+	noDSN           = ""
+	errFmtNoDSN     = "migrate: " + envDriver + " is %q, so %s must be set"
+)
+
 func main() {
-	driver := cmp.Or(os.Getenv("DB_DRIVER"), "sqlite")
+	driver := cmp.Or(os.Getenv(envDriver), sqliteDriver)
 	for _, c := range []struct{ name, env, sqlite string }{
-		{orm.DefaultConnection, "DB_DSN", "file:example.db?_time_format=sqlite"},
-		{"audit", "DB_AUDIT_DSN", "file:example_audit.db?_time_format=sqlite"},
+		{orm.DefaultConnection, envDSN, defaultDSN},
+		{migrations.AuditConnection, envAuditDSN, defaultAuditDSN},
 	} {
 		dsn, err := dataSource(driver, c.env, c.sqlite)
 		if err != nil {
@@ -42,7 +55,7 @@ func main() {
 			log.Fatal(err)
 		}
 	}
-	if err := schema.Run(context.Background(), schema.NewMigrator(), os.Args[1:], os.Stdout); err != nil {
+	if err := schema.Run(context.Background(), schema.NewMigrator(), os.Args[firstArg:], os.Stdout); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -51,10 +64,10 @@ func main() {
 // SQLite file name means nothing to another driver.
 func dataSource(driver, env, sqlite string) (string, error) {
 	switch {
-	case os.Getenv(env) != "":
+	case os.Getenv(env) != unset:
 		return os.Getenv(env), nil
-	case driver == "sqlite":
+	case driver == sqliteDriver:
 		return sqlite, nil
 	}
-	return "", fmt.Errorf("migrate: DB_DRIVER is %q, so %s must be set", driver, env)
+	return noDSN, fmt.Errorf(errFmtNoDSN, driver, env)
 }

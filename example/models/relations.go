@@ -2,6 +2,8 @@ package models
 
 import "github.com/stubbedev/storm/orm"
 
+const guestAuthorName = "Guest Author"
+
 // Relations — the equivalent of Eloquent's relationship methods.
 var (
 	UserPosts = orm.HasMany(Users.ID, Posts.UserID,
@@ -22,7 +24,7 @@ var (
 
 	PostAuthor = orm.BelongsTo(Posts.UserID, Users.ID,
 		func(p *Post, u *User) { p.Author = u }).
-		WithDefault(func(*Post) *User { return &User{Name: "Guest Author"} })
+		WithDefault(func(*Post) *User { return &User{Name: guestAuthorName} })
 
 	PostComments = orm.MorphMany(Posts.ID, Comments.CommentableID, Comments.CommentableType,
 		func(p *Post, cs []Comment) { p.Comments = cs })
