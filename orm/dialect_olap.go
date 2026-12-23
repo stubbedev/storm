@@ -37,6 +37,8 @@ var DuckDB Dialect = duckdbDialect{}
 
 func (duckdbDialect) Name() string { return "duckdb" }
 
+func (duckdbDialect) lexicon() lexicon { return postgresLexicon }
+
 func (duckdbDialect) Limit(b *SQL, l, o int) { limit(b, l, o, "") }
 
 func (duckdbDialect) Bool(v bool) string {
@@ -158,6 +160,15 @@ type clickhouseDialect struct{ sqliteDialect }
 var ClickHouse Dialect = clickhouseDialect{}
 
 func (clickhouseDialect) Name() string { return "clickhouse" }
+
+var clickhouseLexicon = lexicon{
+	backslashQuotes: "'\"`",
+	dollarQuotes:    true,
+	nestedComments:  true,
+	hashComments:    hashBeforeSpaceOrBang,
+}
+
+func (clickhouseDialect) lexicon() lexicon { return clickhouseLexicon }
 
 func (clickhouseDialect) IdentQuote() byte { return '`' }
 

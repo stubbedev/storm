@@ -140,6 +140,7 @@ func DialectFor(driver string) (Dialect, bool) {
 type sqliteDialect struct{}
 
 func (sqliteDialect) Name() string                   { return "sqlite" }
+func (sqliteDialect) lexicon() lexicon               { return lexicon{bracketIdents: true} }
 func (sqliteDialect) Placeholder(int) string         { return "?" }
 func (sqliteDialect) IdentQuote() byte               { return '"' }
 func (sqliteDialect) Bool(v bool) string             { return map[bool]string{true: "1", false: "0"}[v] }
@@ -351,7 +352,10 @@ func (sqliteDialect) JSONOverlaps(b *SQL, e AnyExpr, v any) {
 
 type postgresDialect struct{}
 
+var postgresLexicon = lexicon{eStrings: true, dollarQuotes: true, nestedComments: true}
+
 func (postgresDialect) Name() string             { return "postgres" }
+func (postgresDialect) lexicon() lexicon         { return postgresLexicon }
 func (postgresDialect) Placeholder(n int) string { return "$" + strconv.Itoa(n) }
 func (postgresDialect) IdentQuote() byte         { return '"' }
 func (postgresDialect) Bool(v bool) string       { return strings.ToUpper(strconv.FormatBool(v)) }
@@ -488,7 +492,15 @@ func (postgresDialect) JSONLength(b *SQL, e AnyExpr) {
 
 type mysqlDialect struct{}
 
+var mysqlLexicon = lexicon{
+	backslashQuotes:       `'"`,
+	executableComments:    true,
+	dashCommentNeedsSpace: true,
+	hashComments:          hashAnywhere,
+}
+
 func (mysqlDialect) Name() string           { return "mysql" }
+func (mysqlDialect) lexicon() lexicon       { return mysqlLexicon }
 func (mysqlDialect) Placeholder(int) string { return "?" }
 func (mysqlDialect) IdentQuote() byte       { return '`' }
 func (mysqlDialect) Bool(v bool) string     { return map[bool]string{true: "1", false: "0"}[v] }

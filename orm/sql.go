@@ -140,34 +140,36 @@ func (b *SQL) bind(v any) {
 }
 
 // Raw appends a SQL fragment, binding each ? to the next argument. A ?
-// inside a quoted string or identifier is text, ?? is a literal ?, and a
-// placeholder count that differs from len(args) fails the statement.
+// inside a string, quoted identifier or comment of the dialect is text,
+// ?? is a literal ?, and an unterminated one or a placeholder count that differs from len(args) fails the statement.
 func (b *SQL) Raw(sql string, args ...any) {
+	lex := lexiconOf(b.Dialect)
 	used := 0
-	var quote byte
-	for i := 0; i < len(sql); i++ {
-		c := sql[i]
+	for i := 0; i < len(sql); {
+		end, err := lex.textEnd(sql, i)
+		if err != nil {
+			b.fail(fmt.Errorf("orm: raw SQL %q: %w", sql, err))
+			return
+		}
 		switch {
-		case quote != 0:
-			if c == quote {
-				quote = 0
-			}
-		case c == '\'' || c == '"' || c == '`':
-			quote = c
-		case c == '?' && i+1 < len(sql) && sql[i+1] == '?':
+		case end > i:
+			b.sb.WriteString(sql[i:end])
+			i = end
+		case strings.HasPrefix(sql[i:], "??"):
 			b.sb.WriteByte('?')
-			i++
-			continue
-		case c == '?':
+			i += 2
+		case sql[i] == '?':
 			if used == len(args) {
 				b.fail(fmt.Errorf("orm: raw SQL %q has more placeholders than its %d arguments", sql, len(args)))
 				return
 			}
 			b.Arg(args[used])
 			used++
-			continue
+			i++
+		default:
+			b.sb.WriteByte(sql[i])
+			i++
 		}
-		b.sb.WriteByte(c)
 	}
 	if used < len(args) {
 		b.fail(fmt.Errorf("orm: raw SQL %q has %d placeholders for %d arguments", sql, used, len(args)))
@@ -247,8 +249,7 @@ func literal(d Dialect, v any) (string, error) {
 }
 
 func stringLiteral(d Dialect, s string) string {
-	switch d.Name() {
-	case "mysql", "mariadb", "clickhouse":
+	if lexiconOf(d).backslashEscapes('\'') {
 		s = strings.ReplaceAll(s, `\`, `\\`)
 	}
 	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
