@@ -5,7 +5,8 @@ import (
 	"reflect"
 	"slices"
 	"time"
-	"unsafe"
+
+	memory "github.com/stubbedev/memory-go"
 )
 
 const (
@@ -35,7 +36,7 @@ func (c clearedField) zero(v reflect.Value) {
 		f.SetZero()
 		return
 	}
-	reflect.NewAt(f.Type(), unsafe.Pointer(f.UnsafeAddr())).Elem().SetZero() //nolint:gosec
+	memory.Settable(f).SetZero()
 }
 
 type fieldSpan struct {
