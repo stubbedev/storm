@@ -11,6 +11,6 @@ permissions:
 
 jobs:
   vendor-hash:
-    uses: stubbedev/lys-ci/.github/workflows/vendor-hash.yml@6a7bb0303ac32a84006505d6ebb0ba2b3ac927d2
+    uses: stubbedev/dependabot-fixes/.github/workflows/vendor-hash.yml@0279d7b9581375424ca4827de56777f77e5341bd
     secrets:
       VENDOR_HASH_DEPLOY_KEY: ${{ secrets.VENDOR_HASH_DEPLOY_KEY }}
