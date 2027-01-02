@@ -3,13 +3,13 @@ module github.com/stubbedev/storm
 go 1.27.5
 
 require (
-	github.com/ClickHouse/clickhouse-go/v2 v2.52.0
+	github.com/ClickHouse/clickhouse-go/v2 v2.53.0
 	github.com/duckdb/duckdb-go/v2 v2.20001.0
 	github.com/go-sql-driver/mysql v1.11.0
-	github.com/jackc/pgx/v5 v5.13.0
-	github.com/stubbedev/memory-go v0.9.0
-	go.mongodb.org/mongo-driver/v2 v2.10.1
-	golang.org/x/crypto v0.59.0
+	github.com/jackc/pgx/v5 v5.14.1
+	github.com/stubbedev/memory-go v0.10.0
+	go.mongodb.org/mongo-driver/v2 v2.11.0
+	golang.org/x/crypto v0.62.0
 	modernc.org/sqlite v1.64.0
 )
 
@@ -51,9 +51,10 @@ require (
 	go.opentelemetry.io/otel v1.47.0 // indirect
 	go.opentelemetry.io/otel/trace v1.47.0 // indirect
 	golang.org/x/exp v0.0.0-20261201173642-769317750722 // indirect
+	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
-	golang.org/x/text v0.44.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
 	modernc.org/libc v1.82.14 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.13.1 // indirect
